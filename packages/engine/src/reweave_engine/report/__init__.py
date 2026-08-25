@@ -9,13 +9,16 @@ from reweave_engine.report.model import (
     Evidence,
     UnitRef,
 )
+from reweave_engine.report.snippets import MAX_EVIDENCE_CHARS, read_snippet
 
 __all__ = [
+    "MAX_EVIDENCE_CHARS",
     "SCHEMA_VERSION",
     "AuditReport",
     "ClusterReport",
     "Coverage",
     "Evidence",
     "UnitRef",
+    "read_snippet",
     "render_html",
 ]

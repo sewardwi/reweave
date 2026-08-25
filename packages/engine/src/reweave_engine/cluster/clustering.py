@@ -90,10 +90,36 @@ class BlastRadius:
         return self.unresolved_paths == 0
 
 
+@dataclass(frozen=True, slots=True)
+class Cohesion:
+    """How well-connected a cluster actually is.
+
+    Clusters are connected components, so a chain A-B-C becomes one cluster even when A and C
+    were never judged duplicates of each other. A real walkthrough hit exactly that: two
+    identical decode bodies pulled in a third that was not equivalent, and the report presented
+    all three as interchangeable.
+
+    ``edge_density`` is observed duplicate edges over possible pairs — 1.0 means every member was
+    compared to every other and matched; the chain above scores 0.67. ``weakest_edge`` is the
+    lowest structural similarity among the edges that do exist. A cluster can be dense and weak,
+    or strong and sparse, and the two failures look different to a reviewer, so both are reported
+    rather than blended.
+    """
+
+    edge_density: float
+    weakest_edge: float
+    weakest_pair: tuple[str, str] | None
+
+    @property
+    def is_fully_connected(self) -> bool:
+        return self.edge_density >= 1.0
+
+
 @dataclass
 class RankedCluster:
     cluster: Cluster
     blast_radius: BlastRadius
+    cohesion: Cohesion
     findings: list[Finding] = field(default_factory=list[Finding])
 
 
@@ -155,6 +181,30 @@ def build_clusters(findings: Iterable[Finding]) -> list[Cluster]:
     return clusters
 
 
+def measure_cohesion(cluster: Cluster, findings: list[Finding]) -> Cohesion:
+    """Measure how completely a cluster's members were actually matched to each other."""
+    members = len(cluster.units)
+    possible = members * (members - 1) // 2
+    edges = {
+        tuple(sorted((unit_key(f.left), unit_key(f.right)))) for f in findings if f.is_surfaceable
+    }
+    density = 1.0 if possible == 0 else min(1.0, len(edges) / possible)
+
+    weakest = 1.0
+    weakest_pair: tuple[str, str] | None = None
+    for finding in findings:
+        value = finding.metrics.structural.value
+        if value <= weakest:
+            weakest = value
+            weakest_pair = (finding.left.name, finding.right.name)
+
+    return Cohesion(
+        edge_density=round(density, 3),
+        weakest_edge=round(weakest, 3),
+        weakest_pair=weakest_pair,
+    )
+
+
 def measure_blast_radius(
     cluster: Cluster,
     graph: SymbolGraph | None = None,
@@ -209,6 +259,7 @@ def rank_clusters(
             RankedCluster(
                 cluster=cluster,
                 blast_radius=measure_blast_radius(cluster, graph, churn),
+                cohesion=measure_cohesion(cluster, related),
                 findings=related,
             )
         )

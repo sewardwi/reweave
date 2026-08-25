@@ -12,7 +12,6 @@ shape of anything around them.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -22,6 +21,7 @@ from reweave_engine.detector import LoadedUnit, PairDetector
 from reweave_engine.fingerprint import DEFAULT_CANDIDATE_BUDGET, generate_candidates, signature
 from reweave_engine.normalize import normalize_source, shingles
 from reweave_engine.parsing import DEFAULT_MIN_LINES, ExtractedUnit, extract_file, language_for_path
+from reweave_engine.paths import is_test_path
 from reweave_engine.report.model import (
     SCHEMA_VERSION,
     AuditReport,
@@ -61,18 +61,27 @@ SKIP_DIRS: Final[frozenset[str]] = frozenset(
     }
 )
 
-#: Cap on how much source travels into a report's evidence block. Local-only today, but the
-#: same renderer serves the hosted scorecard in Phase 2, where D10 caps evidence snippets.
-MAX_EVIDENCE_CHARS: Final = 1_400
 
+def discover_files(
+    root: Path,
+    *,
+    skip_dirs: frozenset[str] = SKIP_DIRS,
+    include_tests: bool = False,
+) -> dict[str, str]:
+    """Read every supported source file under ``root``, keyed by repo-relative path.
 
-def discover_files(root: Path, *, skip_dirs: frozenset[str] = SKIP_DIRS) -> dict[str, str]:
-    """Read every supported source file under ``root``, keyed by repo-relative path."""
+    Test code is excluded by default. Parallel test cases repeat themselves on purpose, each
+    pinning a distinct contract, so they dominate the candidate list while almost never being
+    worth consolidating — measured on a real repository, they were five of eight false positives.
+    """
     files: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        if any(part in skip_dirs for part in path.relative_to(root).parts[:-1]):
+        relative = path.relative_to(root)
+        if any(part in skip_dirs for part in relative.parts[:-1]):
+            continue
+        if not include_tests and is_test_path(relative):
             continue
         if language_for_path(path) is None:
             continue
@@ -131,13 +140,14 @@ def scan(
     budget: int = DEFAULT_CANDIDATE_BUDGET,
     use_git: bool = True,
     max_clusters: int | None = None,
+    include_tests: bool = False,
     tool_version: str = "0.0.0",
 ) -> AuditReport:
     """Scan a directory and produce an audit report."""
     started = time.perf_counter()
     root = root.resolve()
 
-    files = discover_files(root)
+    files = discover_files(root, include_tests=include_tests)
     units: list[ExtractedUnit] = []
     for path in files:
         units.extend(extract_file(root / path, min_lines=min_lines, root=root))
@@ -181,6 +191,8 @@ def scan(
                 score_method=item.blast_radius.method,
                 safely_remediable=item.blast_radius.is_safely_remediable,
                 blocked_reasons=blocked,
+                edge_density=item.cohesion.edge_density,
+                weakest_edge=item.cohesion.weakest_edge,
                 evidence=[_evidence(finding) for finding in item.findings[:3]],
             )
         )
@@ -224,19 +236,3 @@ def _evidence(finding: Finding) -> Evidence:
         textual_method=finding.metrics.textual.method,
         rationale=finding.rationale,
     )
-
-
-def read_snippet(root: Path, ref: UnitRef, *, max_chars: int = MAX_EVIDENCE_CHARS) -> str:
-    """Read a unit's source for the report's side-by-side evidence."""
-    try:
-        lines = (root / ref.path).read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    body = "\n".join(lines[ref.start_line - 1 : ref.end_line])
-    if len(body) > max_chars:
-        return body[:max_chars] + "\n…"
-    return body
-
-
-def iter_snippets(root: Path, refs: Iterable[UnitRef]) -> dict[str, str]:
-    return {ref.location: read_snippet(root, ref) for ref in refs}

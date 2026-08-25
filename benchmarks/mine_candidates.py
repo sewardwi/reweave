@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Final
 
 from reweave_engine.baseline import structural_similarity
+from reweave_engine.paths import is_test_path
 
 INBOX_ROOT = Path(__file__).parent / "inbox"
 
@@ -48,19 +49,6 @@ SKIP_DIRS: Final[frozenset[str]] = frozenset(
 MIN_SIMILARITY: Final = 0.55
 MAX_SIMILARITY: Final = 0.97
 MIN_LINES: Final = 5
-
-TEST_MARKERS: Final[tuple[str, ...]] = (
-    "/test/",
-    "/tests/",
-    "/spec/",
-    "/__tests__/",
-    "/fixtures/",
-    "test_",
-    "_test.",
-    ".test.",
-    ".spec.",
-    "conftest.py",
-)
 
 #: Diversity caps. Ranking purely by similarity produces a monoculture: the first run of this
 #: script against date-fns returned 23 of 60 candidates from a single locale file, and against
@@ -118,11 +106,6 @@ def extract_chunks(path: Path, root: Path, language: str) -> list[Chunk]:
             )
         )
     return chunks
-
-
-def is_test_path(path: str) -> bool:
-    normalized = "/" + path.replace("\\", "/")
-    return any(marker in normalized for marker in TEST_MARKERS)
 
 
 def collect(root: Path, include_tests: bool) -> list[Chunk]:

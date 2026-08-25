@@ -63,11 +63,19 @@ class ClusterReport:
     score_method: str
     safely_remediable: bool
     blocked_reasons: list[str]
+    edge_density: float
+    weakest_edge: float
     evidence: list[Evidence]
 
     @property
     def unit_count(self) -> int:
         return len(self.units)
+
+    @property
+    def is_fully_connected(self) -> bool:
+        """False when the cluster was assembled by transitive linking rather than by every
+        member matching every other — the shape that hides a non-duplicate in the group."""
+        return self.edge_density >= 1.0
 
 
 @dataclass(frozen=True, slots=True)

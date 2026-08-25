@@ -76,6 +76,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-git", action="store_true", help="skip git history (churn will read as unavailable)"
     )
     scan_cmd.add_argument(
+        "--include-tests",
+        action="store_true",
+        help=(
+            "scan test files too (excluded by default: parallel test cases repeat themselves "
+            "on purpose and are rarely worth consolidating)"
+        ),
+    )
+    scan_cmd.add_argument(
         "--no-code",
         action="store_true",
         help="omit source snippets from the HTML report",
@@ -119,9 +127,10 @@ def _summary(report: AuditReport, limit: int = 5) -> str:
     for cluster in report.clusters[:limit]:
         state = "safe" if cluster.safely_remediable else "needs review"
         churn = "—" if cluster.churn is None else str(cluster.churn)
+        loose = "" if cluster.is_fully_connected else "  (partly linked)"
         lines.append(
             f"  -{cluster.removable_lines:>5,} lines  {cluster.unit_count:>2} copies  "
-            f"{cluster.call_sites:>3} calls  churn {churn:>3}  [{state}]"
+            f"{cluster.call_sites:>3} calls  churn {churn:>3}  [{state}]{loose}"
         )
         lines.append(f"        {cluster.units[0].location}  {cluster.units[0].name}")
     if len(report.clusters) > limit:
@@ -164,6 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         budget=args.budget,
         use_git=not args.no_git,
         max_clusters=args.top,
+        include_tests=args.include_tests,
         tool_version=__version__,
     )
 

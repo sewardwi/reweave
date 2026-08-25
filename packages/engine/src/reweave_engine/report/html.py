@@ -21,7 +21,7 @@ import html
 from pathlib import Path
 
 from reweave_engine.report.model import AuditReport, ClusterReport
-from reweave_engine.scan import read_snippet
+from reweave_engine.report.snippets import read_snippet
 
 #: Palette roles. Sequential blue for magnitude; reserved status colors for state; chrome and
 #: ink from the documented scale. Dark is stepped for the dark surface, not an inverted light.
@@ -148,6 +148,8 @@ summary:hover { color: var(--ink); }
 .snippet pre { margin: 0; padding: 10px; overflow-x: auto; font-size: 12px; line-height: 1.5;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .pairline { font-size: 12.5px; color: var(--ink-2); margin: 12px 0 0; }
+.caveat { font-size: 12.5px; color: var(--ink-2); margin: 10px 0 0; padding: 8px 11px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--plane); }
 
 table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); }
@@ -245,12 +247,21 @@ def _cluster_card(cluster: ClusterReport, root: Path, widest: int, *, with_code:
         f"<span>Resolved call sites <b>{cluster.call_sites:,}</b></span>"
         f"<span>Commits (90d) <b>{churn}</b></span>"
         f"<span>Copies <b>{cluster.unit_count}</b></span>"
+        f"<span>Weakest match <b>{round(cluster.weakest_edge * 100)}%</b></span>"
         "</div>",
         '<ul class="units">',
     ]
     for unit in cluster.units:
         parts.append(f"<li>{_esc(unit.location)} · {_esc(unit.name)}</li>")
     parts.append("</ul>")
+
+    if not cluster.is_fully_connected:
+        parts.append(
+            '<p class="caveat">Not every pair in this group was matched to every other '
+            f"({round(cluster.edge_density * 100)}% of pairs). It was assembled by linking "
+            "through shared members, so one of them may not belong — check the weakest pair "
+            "before treating these as interchangeable.</p>"
+        )
 
     for pair in cluster.evidence:
         parts.append(
