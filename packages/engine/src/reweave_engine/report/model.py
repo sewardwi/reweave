@@ -65,6 +65,7 @@ class ClusterReport:
     blocked_reasons: list[str]
     edge_density: float
     weakest_edge: float
+    dispatches_through_self: bool
     evidence: list[Evidence]
 
     @property

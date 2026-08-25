@@ -1,0 +1,11 @@
+{
+  "repo": "partner-a (private)",
+  "run": "2026-08-24, tests included",
+  "detector": "ast_structural_v1",
+  "kloc": 5.6,
+  "kloc_basis": "lines inside parsed functions (2029 units-LOC across 221 units); not repo LOC",
+  "files_scanned": 52,
+  "units_extracted": 221,
+  "identifiers_withheld": true,
+  "notes": "Baseline run. Test files were scanned, which is the configuration this run exists to discredit."
+}

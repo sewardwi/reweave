@@ -68,10 +68,23 @@ scaffolding.
 - requires_flag_param: unifying them would need a flag, a parameter, or a branch to reconcile a \
 behavioral difference — including sync/async twins. This is the wrong abstraction; decline it.
 - below_size_floor: the shared logic is so small that an import costs more than the duplication.
+- framework_contract: the duplication IS an interface a framework demands by name — paired \
+lifecycle hooks, required overrides. If the shared logic is already extracted and what remains is \
+the adapter the framework requires, there is nothing left to parameterize.
 - unresolved_call_sites: you cannot see enough context to be sure a rewrite is safe.
 
+Two things that repeatedly fool a text-level comparison. Weigh both under question 1:
+- DISPATCH THROUGH SELF. A body calling `self.x()` or `this.x()` resolves by runtime type, not by \
+text, so two byte-identical methods on different subclasses can behave differently. Identical text \
+is not sufficient evidence here — and not disqualifying either, since plenty of real duplicates \
+dispatch through self. Say what you think the dispatch actually resolves to.
+- CONTEXT OUTSIDE THE SNIPPET. You are shown two spans, not two classes. If the behavior plausibly \
+depends on construction or state you cannot see, answer "uncertain" rather than guessing.
+
 When in doubt on question 2, decline to recommend. A missed consolidation is invisible; an \
-unwanted one gets us uninstalled.
+unwanted one gets us uninstalled. Readability is a real cost: if merging two well-named \
+domain-specific functions into one parameterized function would lose names a reader depends on, \
+that alone is grounds to decline.
 
 Respond only with the JSON object required by the schema."""
 

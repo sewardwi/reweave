@@ -31,6 +31,7 @@ from reweave_engine.report.model import (
     UnitRef,
 )
 from reweave_engine.resolve import build_symbol_graph
+from reweave_engine.signals import dispatches_through_self
 from reweave_engine.structural import AstStructuralDetector
 from reweave_shared import Finding
 
@@ -170,8 +171,15 @@ def scan(
     if max_clusters is not None:
         ranked = ranked[:max_clusters]
 
+    by_key = {(u.unit.path, u.unit.span.start_line): u for u in units}
+
     clusters: list[ClusterReport] = []
     for item in ranked:
+        dispatches = any(
+            dispatches_through_self(found.text, found.unit.language)
+            for unit in item.cluster.units
+            if (found := by_key.get((unit.path, unit.span.start_line))) is not None
+        )
         blocked = sorted(
             {
                 unresolved.reason.value
@@ -193,6 +201,7 @@ def scan(
                 blocked_reasons=blocked,
                 edge_density=item.cohesion.edge_density,
                 weakest_edge=item.cohesion.weakest_edge,
+                dispatches_through_self=dispatches,
                 evidence=[_evidence(finding) for finding in item.findings[:3]],
             )
         )

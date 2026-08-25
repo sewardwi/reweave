@@ -34,6 +34,7 @@ DEFAULT_K = 20
 @dataclass(frozen=True)
 class RepoScore:
     repo: str
+    run: str
     surfaced: int
     labeled: int
     true_positives: int
@@ -71,6 +72,7 @@ def load_repo_scores(k: int) -> list[RepoScore]:
         scores.append(
             RepoScore(
                 repo=str(manifest["repo"]),
+                run=str(manifest.get("run", "")),
                 surfaced=len(records),
                 labeled=len(labeled),
                 true_positives=sum(1 for r in labeled if r["label"] is True),
@@ -112,8 +114,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n  repo-level eval (top-{args.k})\n")
     unlabeled = 0
     for s in scores:
+        label = f"{s.repo} — {s.run}" if s.run else s.repo
         print(
-            f"  {s.repo:<40} precision@{args.k}={s.precision_at_k:.3f}  "
+            f"  {label:<52} precision@{args.k}={s.precision_at_k:.3f}  "
             f"findings/KLOC={s.findings_per_kloc:.2f}  labeled={s.labeled}/{s.surfaced}"
         )
         unlabeled += s.surfaced - s.labeled

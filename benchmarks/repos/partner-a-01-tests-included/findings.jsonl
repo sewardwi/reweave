@@ -1,0 +1,10 @@
+{"cluster_rank": 1, "label": false, "weakest_edge": 0.97, "reason": "script entry points; different CLI contracts and defaults"}
+{"cluster_rank": 2, "label": false, "weakest_edge": 0.71, "reason": "script entry points; different decoder lists and output formats"}
+{"cluster_rank": 3, "label": false, "weakest_edge": null, "reason": "duplicated test scaffolding across five files; each pins a distinct contract"}
+{"cluster_rank": 4, "label": false, "weakest_edge": null, "reason": "duplicated test scaffolding; each case asserts different invariants"}
+{"cluster_rank": 5, "label": false, "weakest_edge": 0.71, "reason": "two bodies equivalent, third not; declined as evolving apart by design"}
+{"cluster_rank": 6, "label": false, "weakest_edge": null, "reason": "duplicated test scaffolding; each pins its own model's training wiring"}
+{"cluster_rank": 7, "label": true, "weakest_edge": 0.93, "reason": "identical helper in two model classes; accepted for a lift to a shared function"}
+{"cluster_rank": 8, "label": true, "weakest_edge": 1.0, "reason": "identical fallback branch in sibling classes; accepted, collapse to super()"}
+{"cluster_rank": 9, "label": false, "weakest_edge": null, "reason": "duplicated test scaffolding; shared part too small to be worth a fixture"}
+{"cluster_rank": 10, "label": false, "weakest_edge": null, "reason": "duplicated test scaffolding; different scheduler regimes"}

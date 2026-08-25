@@ -157,3 +157,62 @@ class TestCohesion:
         cluster = report.clusters[0]
         assert 0.0 <= cluster.edge_density <= 1.0
         assert 0.0 <= cluster.weakest_edge <= 1.0
+
+
+class TestDispatchSignal:
+    """The signal must inform, never decide. A rule that rejected self-dispatching bodies would
+    have destroyed a real true positive found in the same audit that motivated the signal."""
+
+    POLYMORPHIC = (
+        "class MatchingDecoder:\n"
+        "    def __init__(self, code, p):\n"
+        "        self.code = code\n"
+        "        self._built = self._build()\n"
+    )
+
+    PLAIN = (
+        "def add_prices(items):\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        total += item.price\n"
+        "    return total\n"
+    )
+
+    def test_detects_self_dispatch(self) -> None:
+        from reweave_engine.signals import dispatches_through_self
+
+        assert dispatches_through_self(self.POLYMORPHIC, Language.PYTHON)
+
+    def test_plain_code_is_not_flagged(self) -> None:
+        from reweave_engine.signals import dispatches_through_self
+
+        assert not dispatches_through_self(self.PLAIN, Language.PYTHON)
+
+    def test_detects_this_in_typescript(self) -> None:
+        from reweave_engine.signals import dispatches_through_self
+
+        source = "class W { render() { const x = this.build(); return x; } }"
+        assert dispatches_through_self(source, Language.TYPESCRIPT)
+
+    def test_signal_does_not_change_the_verdict(self, tmp_path: Path) -> None:
+        """Both units dispatch through self and are still reported as a duplicate cluster."""
+        left = (
+            "class A:\n"
+            "    def decode_batch(self, shots):\n"
+            "        out = []\n"
+            "        for shot in shots:\n"
+            "            out.append(self.decode(shot))\n"
+            "        return out\n"
+        )
+        right = (
+            "class B:\n"
+            "    def decode_batch(self, samples):\n"
+            "        results = []\n"
+            "        for sample in samples:\n"
+            "            results.append(self.decode(sample))\n"
+            "        return results\n"
+        )
+        root = make_repo(tmp_path, {"src/a.py": left, "src/b.py": right})
+        report = scan(root, use_git=False)
+        assert report.clusters, "self-dispatch must not suppress a genuine duplicate"
+        assert report.clusters[0].dispatches_through_self is True

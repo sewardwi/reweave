@@ -121,6 +121,16 @@ class ExclusionRule(StrEnum):
     BELOW_SIZE_FLOOR = "below_size_floor"
     """Too small for indirection to pay for itself."""
 
+    FRAMEWORK_CONTRACT = "framework_contract"
+    """The duplication *is* an interface the framework demands.
+
+    Found in a design-partner walkthrough: a Lightning module's ``training_step`` and
+    ``validation_step``, whose shared body was already extracted into a helper. What remained
+    was the irreducible adapter the framework requires by name. Distinct from
+    ``requires_flag_param`` — there is nothing left to parameterize, and removing the duplication
+    would mean not implementing the interface.
+    """
+
     UNRESOLVED_CALL_SITES = "unresolved_call_sites"
     """We could not fully resolve references; rewriting risks a silent break."""
 

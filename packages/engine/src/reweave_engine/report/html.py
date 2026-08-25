@@ -255,6 +255,14 @@ def _cluster_card(cluster: ClusterReport, root: Path, widest: int, *, with_code:
         parts.append(f"<li>{_esc(unit.location)} · {_esc(unit.name)}</li>")
     parts.append("</ul>")
 
+    if cluster.dispatches_through_self:
+        parts.append(
+            '<p class="caveat">These bodies call through <code>self</code>, so the method they '
+            "reach is decided by the runtime type rather than by the text. Identical code here "
+            "can still behave differently in different subclasses — worth checking before "
+            "treating them as interchangeable.</p>"
+        )
+
     if not cluster.is_fully_connected:
         parts.append(
             '<p class="caveat">Not every pair in this group was matched to every other '

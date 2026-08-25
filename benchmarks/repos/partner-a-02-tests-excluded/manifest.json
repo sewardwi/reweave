@@ -1,0 +1,11 @@
+{
+  "repo": "partner-a (private)",
+  "run": "2026-08-25, tests excluded (default)",
+  "detector": "ast_structural_v1",
+  "kloc": 2.0,
+  "kloc_basis": "lines inside parsed functions (2029 units-LOC across 101 units); not repo LOC",
+  "files_scanned": 39,
+  "units_extracted": 101,
+  "identifiers_withheld": true,
+  "notes": "One variable changed from run 01: test paths excluded. A true positive that run 01 pushed below the cutoff appears here, so the exclusion recovered signal as well as removing noise."
+}
