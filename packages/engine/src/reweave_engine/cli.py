@@ -44,8 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "examples:\n"
             "  reweave-audit scan .\n"
-            "  reweave-audit scan ~/src/app --html audit.html --json audit.json\n"
+            "  reweave-audit scan ~/src/app --html ~/app-audit.html --json ~/app-audit.json\n"
             "  reweave-audit scan . --top 10 --fail-on-findings\n"
+            "\n"
+            "a report embeds verbatim excerpts of the code it scanned. write it outside the\n"
+            "repository, or pass --no-code to omit the snippets.\n"
         ),
     )
     parser.add_argument("--version", action="version", version=f"reweave-audit {__version__}")

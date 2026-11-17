@@ -29,3 +29,10 @@ reports/
 coverage/
 .coverage
 htmlcov/
+
+# Scan artifacts — a report contains verbatim source from whatever was scanned.
+# Never commit one: see the CLI's --json/--html examples, which write outside the repo.
+audit.json
+audit.html
+*.audit.json
+*.audit.html
