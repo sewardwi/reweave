@@ -2,6 +2,88 @@
 
 Notable changes, newest first. Updated in the same PR as the change it describes.
 
+## Unreleased — Phase 1 (engine v1: semantic duplicate detection)
+
+Phase 1's action points are largely built; its **exit criteria are not met**. See "Not yet
+done" below before reading any number here as a product claim.
+
+### Added
+- tree-sitter parsing for Python, JavaScript, TypeScript and TSX; function/method extraction
+  with spans and sha256 content hashes (`parsing/`).
+- AST normalization — alpha-renamed identifiers, erased literals, operators preserved —
+  feeding structural fingerprints (`normalize/`).
+- MinHash/LSH candidate generation: 128 permutations, 32 bands, a hard 50,000-pair budget, and
+  a `CandidateSet` that reports truncation rather than hiding it (`fingerprint/minhash.py`).
+- Conservative import/symbol resolution with a seven-value `UnresolvedReason` taxonomy.
+  Unresolved references are counted and surfaced, never guessed (`resolve/`).
+- Clustering with blast-radius ranking (`blast_radius_v1`, call sites × churn, formula
+  published in the module) and cluster cohesion — `edge_density` and `weakest_edge` — so a
+  group assembled by transitive linking is labeled as such instead of presented as
+  interchangeable (`cluster/`).
+- LLM adjudication: strict rubric, JSON schema carrying verdict, consolidation feasibility,
+  consolidation advisability and which D16 rule fired, with repository content wrapped in
+  nonce-delimited blocks per D11 (`adjudicate/`). **Built and unit-tested offline only** — it
+  is not wired into the scan path and has never been run against the live API.
+- `reweave-audit` CLI producing JSON and a self-contained HTML report, with four documented
+  exit codes and a `--no-code` flag that omits source excerpts.
+- `ExclusionRule.FRAMEWORK_CONTRACT`, a seventh D16 rule: the duplication *is* an interface a
+  framework demands by name, with nothing left to parameterize.
+- A self-dispatch signal, deliberately reported as a signal and never a verdict — a test pins
+  that it cannot reject a cluster on its own.
+- Repo-level eval entries for the first two full-repo scans ever run (`benchmarks/repos/`).
+
+### Changed
+- Test code is excluded from scanning by default (`--include-tests` opts back in). Parallel
+  test cases repeat themselves on purpose; merging them hides which case failed. The rule now
+  lives in `reweave_engine.paths` so the scanner and the corpus miner cannot drift apart.
+- Benchmark gates ratcheted up 0.55/0.38 → **0.57/0.47** when `ast_structural_v1` replaced the
+  lexical baseline as the default detector.
+- Corpus grown from 151 to **162 pairs** (118 train / 44 holdout); all seven exclusion rules
+  now exercised.
+- The CLI's documented example writes its report outside the scanned tree, and `audit.json` /
+  `audit.html` are gitignored. A report embeds verbatim excerpts of whatever was scanned.
+
+### Fixed
+- Circular import between `report.html` and `scan` (snippet reading moved to
+  `report.snippets`); import order is now covered by tests.
+- Repo-eval provenance: the ship-gate record described the scanned repository as "a private
+  repository belonging to a design partner." It is `bb-neural-decoder`, it is public, and it
+  belongs to the author. Corrected across manifests, directory names, the corpus filename,
+  eleven corpus notes and an `ExclusionRule` docstring; manifests now carry
+  `label_independence`.
+- Repo-eval run 01 reported `kloc: 5.6` against a basis string copy-pasted from run 02, so its
+  findings/KLOC did not reproduce from its own stated computation (D17). Re-running the scan at
+  the same upstream commit reproduces 52 files / 221 units exactly and yields 3088 units-LOC:
+  kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
+
+### Measured
+- `ast_structural_v1`, corpus v1.1 **train split (118 of 162 pairs): precision 0.614, recall
+  0.556**, f1 0.583 — 35 TP / 22 FP / 28 FN / 33 TN.
+- Comparison on the same split: `token_overlap_v1` 0.583/0.444 (fails the recall gate);
+  `ast_structural_v1_flat` 0.530/0.556 (fails the precision gate).
+- Repo-level eval, `bb-neural-decoder`, hand-labeled 10/10 both runs: **precision@10 0.200**
+  with tests included, **0.300** with tests excluded. The printed "@20" is really @10 — only
+  ten findings exist per run.
+- The corpus grew 151 → 162 in the walkthrough commit without the re-measurement
+  `gates.toml` requires of itself; the header's recorded figures were stale (0.600/0.517) and
+  are now corrected. Gate *values* were deliberately left at 0.57/0.47 pending a decision —
+  raising them is a ratchet change, not a cleanup.
+- Holdout (44 pairs) deliberately not scored. It stays sealed until the Phase 1 gate.
+- 189 tests pass; `pyright --strict` reports 0 errors.
+
+### Not yet done (Phase 1 exit criteria, none met)
+- **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
+- **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
+  threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision is 0.614.
+- Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
+  labeled by the detector's own author.
+- 300k-LOC scan in ≤ 10 min: never measured above 191 files.
+- Per-scan LLM cost measured and logged: not measurable while no model call is ever made.
+- Three pairs from the walkthrough landed in the holdout — 3 of its 21 negatives — from the
+  same run whose adjudications wrote the new rules. Whether that compromises the split is an
+  open question, deliberately left for a decision rather than quietly resolved.
+
 ## Unreleased — Phase 0 (foundations)
 
 ### Added
