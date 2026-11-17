@@ -1,0 +1,12 @@
+{
+  "repo": "bb-neural-decoder (own repo, public)",
+  "run": "2026-08-25, tests excluded (default)",
+  "detector": "ast_structural_v1",
+  "kloc": 2.029,
+  "kloc_basis": "lines inside parsed functions (2029 units-LOC across 101 units); not repo LOC",
+  "files_scanned": 39,
+  "units_extracted": 101,
+  "identifiers_withheld": true,
+  "label_independence": "none — labeled by the repository's author, who is also the detector's author",
+  "notes": "One variable changed from run 01: test paths excluded. A true positive that run 01 pushed below the cutoff appears here, so the exclusion recovered signal as well as removing noise. kloc refined from 2.0 to the exact 2.029 on re-running the scan at upstream commit fe9863c."
+}

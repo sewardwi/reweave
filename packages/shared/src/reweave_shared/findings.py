@@ -124,7 +124,7 @@ class ExclusionRule(StrEnum):
     FRAMEWORK_CONTRACT = "framework_contract"
     """The duplication *is* an interface the framework demands.
 
-    Found in a design-partner walkthrough: a Lightning module's ``training_step`` and
+    Found in a dogfood walkthrough of our own repository: a Lightning module's ``training_step`` and
     ``validation_step``, whose shared body was already extracted into a helper. What remained
     was the irreducible adapter the framework requires by name. Distinct from
     ``requires_flag_param`` — there is nothing left to parameterize, and removing the duplication

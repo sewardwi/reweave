@@ -1,0 +1,12 @@
+{
+  "repo": "bb-neural-decoder (own repo, public)",
+  "run": "2026-08-24, tests included",
+  "detector": "ast_structural_v1",
+  "kloc": 3.088,
+  "kloc_basis": "lines inside parsed functions (3088 units-LOC across 221 units); not repo LOC",
+  "files_scanned": 52,
+  "units_extracted": 221,
+  "identifiers_withheld": true,
+  "label_independence": "none — labeled by the repository's author, who is also the detector's author",
+  "notes": "Baseline run. Test files were scanned, which is the configuration this run exists to discredit. kloc was recorded as 5.6 with a basis string copy-pasted from run 02; corrected 2026-11-16 by re-running the scan at the same upstream commit (fe9863c), which reproduces 52 files / 221 units exactly and yields 3088 units-LOC."
+}
