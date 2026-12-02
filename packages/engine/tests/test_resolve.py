@@ -199,6 +199,27 @@ class TestNeverGuess:
         graph = build_symbol_graph(files)
         assert not graph.is_fully_resolved("pkg/ns.py")
 
+    def test_aliased_namespace_import_hides_a_call_and_says_so(self) -> None:
+        """`import pkg.money as m` used to keep " as m" in the specifier, match no file, and be
+        filed as an external package — so the file read as fully traced while `m.format_money()`
+        went uncounted."""
+        files = dict(PY_FILES)
+        files["pkg/alias.py"] = (
+            "import pkg.money as m\n\ndef render(x):\n    return m.format_money(x)\n"
+        )
+        graph = build_symbol_graph(files)
+        assert not graph.is_fully_resolved("pkg/alias.py")
+        assert [(item.reason, item.specifier) for item in graph.unresolved_for("pkg/alias.py")] == [
+            (UnresolvedReason.NAMESPACE_IMPORT, "pkg.money")
+        ]
+
+    def test_aliased_external_import_is_not_a_hole(self) -> None:
+        """`import numpy as np` cannot hide a caller of repo code, and must not block the file."""
+        files = dict(PY_FILES)
+        files["pkg/ext.py"] = "import numpy as np\n\ndef render(x):\n    return np.round(x)\n"
+        graph = build_symbol_graph(files)
+        assert graph.is_fully_resolved("pkg/ext.py")
+
     def test_ts_namespace_import_is_unresolved(self) -> None:
         files = dict(TS_FILES)
         files["src/ns.ts"] = (

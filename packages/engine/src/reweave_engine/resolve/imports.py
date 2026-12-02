@@ -240,8 +240,15 @@ def _python_imports(root: Node, source: bytes, path: str) -> FileImports:
             # `import a.b.c` / `import a.b as c` — usage is attribute access (`c.func()`), which
             # v1 does not follow. Only a hole when a.b.c is a repo file; `import ssl` is not.
             for child in node.children:
-                if child.type in {"dotted_name", "aliased_import"}:
+                if child.type == "dotted_name":
                     namespaces.append(NamespaceImport(_text(child, source), line))
+                elif child.type == "aliased_import":
+                    # The module is the `name` field. Taking the whole node's text made the
+                    # specifier `a.b as c`, which matched no file, so an in-repo module was
+                    # filed as an external package and the file read as fully traced.
+                    name_node = child.child_by_field_name("name")
+                    if name_node is not None:
+                        namespaces.append(NamespaceImport(_text(name_node, source), line))
 
     return FileImports(imports, unresolved, namespaces)
 

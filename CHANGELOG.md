@@ -70,6 +70,10 @@ done" below before reading any number here as a product claim.
   paths from the repository top, the scan keyed them from the scan root, and nothing matched.
   The false zeros also skewed blast-radius ranking. `git log --relative` fixes it. A directory
   with no readable history now reports churn as unavailable rather than as zero.
+- Python `import pkg.mod as m` was recorded with the specifier `pkg.mod as m`, which matched no
+  file, so an in-repo module was filed as an external package. The file then read as fully
+  traced while every `m.fn()` call into the repo went uncounted. The module name is now taken
+  from the import's `name` field and correctly recorded as a namespace-import hole.
 - Circular import between `report.html` and `scan` (snippet reading moved to
   `report.snippets`); import order is now covered by tests.
 - Repo-eval provenance: the ship-gate record described the scanned repository as "a private
@@ -95,7 +99,7 @@ done" below before reading any number here as a product claim.
   are now corrected. Gate *values* were deliberately left at 0.57/0.47 pending a decision —
   raising them is a ratchet change, not a cleanup.
 - Holdout (44 pairs) deliberately not scored. It stays sealed until the Phase 1 gate.
-- 209 tests pass; `pyright --strict` reports 0 errors.
+- 211 tests pass; `pyright --strict` reports 0 errors.
 - Scan hygiene changes: **pair benchmark unchanged** (train 0.614 / 0.556). Scanning the same
   tree before and after yields identical clusters, pairs and coverage; only churn values differ,
   which was the bug. File discovery on this repository: 2.61 s → 0.06 s. Full self-scan:
