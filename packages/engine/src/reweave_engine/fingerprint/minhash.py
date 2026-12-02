@@ -9,8 +9,8 @@ which is linear in the number of units.
 The budget is not a nicety. Without a hard cap, one pathological repository — a generated client
 with 4,000 near-identical methods — produces millions of candidates and the scan never finishes.
 Exceeding the budget is a normal, reportable outcome, not an error: we keep the highest-signal
-candidates and record how many we dropped, because a silently truncated scan is a lie about
-coverage.
+candidates — the pairs that collided in the most bands — and record how many we dropped, because a
+silently truncated scan is a lie about coverage.
 
 Hashing is seeded and stable across runs and processes (``blake2b``, not Python's salted
 ``hash()``), because determinism is a Phase 1 exit criterion.
@@ -19,8 +19,9 @@ Hashing is seeded and stable across runs and processes (``blake2b``, not Python'
 from __future__ import annotations
 
 import hashlib
+import heapq
 import itertools
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Final
 
@@ -37,6 +38,9 @@ DEFAULT_BANDS: Final = 32
 #: Maximum candidate pairs a single scan may produce. Sized so the shortlist stays affordable
 #: to embed and adjudicate.
 DEFAULT_CANDIDATE_BUDGET: Final = 50_000
+
+#: Largest bucket whose pairs are enumerated. See `generate_candidates`.
+DEFAULT_MAX_BUCKET: Final = 200
 
 _MERSENNE_PRIME: Final = (1 << 61) - 1
 _MAX_HASH: Final = _MERSENNE_PRIME
@@ -120,12 +124,23 @@ class CandidateSet:
     """Candidate pairs plus an honest account of what was left out."""
 
     pairs: list[tuple[int, int]]
+    """Kept pairs, in index order."""
+
     considered: int
-    """Distinct pairs that collided in at least one band, before the budget was applied."""
+    """Distinct pairs that collided in at least one enumerated bucket, before the budget."""
 
     dropped_to_budget: int
     """Collided pairs discarded because the budget was exhausted. Non-zero means this scan is
     incomplete, and the report must say so."""
+
+    oversized_buckets: int = 0
+    """Buckets skipped for holding more than ``max_bucket`` units. Pairs that met only inside
+    such a bucket were never compared."""
+
+    units_in_oversized_buckets: int = 0
+    """Distinct units that sat in at least one skipped bucket — the population whose matches may
+    be missing. This, not the bucket count, is what a reader can act on: one family of 4,000
+    generated methods fills a bucket in every band."""
 
     @property
     def truncated(self) -> bool:
@@ -152,37 +167,55 @@ def generate_candidates(
     *,
     bands: int = DEFAULT_BANDS,
     budget: int = DEFAULT_CANDIDATE_BUDGET,
-    max_bucket: int = 200,
+    max_bucket: int = DEFAULT_MAX_BUCKET,
 ) -> CandidateSet:
     """Return candidate index pairs via banded LSH.
 
     ``max_bucket`` guards against the degenerate case that motivates the budget: a bucket holding
     4,000 identical generated methods contributes ~8M pairs by itself and would consume the entire
-    budget on one uninteresting cluster. Oversized buckets are skipped and counted — the cluster
+    budget on one uninteresting cluster. Oversized buckets are skipped and reported — the cluster
     is real, but enumerating every pair inside it teaches us nothing that its size has not
     already told us.
+
+    When more pairs collide than the budget allows, the kept pairs are those that collided in the
+    most bands. A pair at Jaccard similarity *s* collides in a band with probability *s*^rows, so
+    the collision count rises with similarity and is free to compute — no second pass over the
+    signatures. Ties break on index order for determinism. Before this, the budget kept the
+    lowest-indexed pairs, which meant the files that sort first in the alphabet, regardless of
+    how similar anything was.
     """
     buckets: dict[tuple[int, bytes], list[int]] = defaultdict(list)
     for index, sig in enumerate(signatures):
         for key in band_keys(sig, bands):
             buckets[key].append(index)
 
-    seen: set[tuple[int, int]] = set()
+    collisions: Counter[tuple[int, int]] = Counter()
     oversized = 0
+    oversized_members: set[int] = set()
     for members in buckets.values():
         if len(members) < 2:
             continue
         if len(members) > max_bucket:
             oversized += 1
+            oversized_members.update(members)
             continue
-        for left, right in itertools.combinations(sorted(members), 2):
-            seen.add((left, right))
+        # Members are appended in index order, so each combination is already (low, high).
+        for pair in itertools.combinations(members, 2):
+            collisions[pair] += 1
 
-    # Sorted for determinism: identical inputs must produce an identical candidate list.
-    ordered = sorted(seen)
-    kept = ordered[:budget]
+    considered = len(collisions)
+    if considered <= budget:
+        kept = sorted(collisions)
+    else:
+        strongest = heapq.nsmallest(budget, collisions, key=lambda pair: (-collisions[pair], pair))
+        # Returned in index order, as before: callers' output ordering must not depend on
+        # whether the budget was reached.
+        kept = sorted(strongest)
+
     return CandidateSet(
         pairs=kept,
-        considered=len(ordered),
-        dropped_to_budget=len(ordered) - len(kept),
+        considered=considered,
+        dropped_to_budget=considered - len(kept),
+        oversized_buckets=oversized,
+        units_in_oversized_buckets=len(oversized_members),
     )

@@ -21,10 +21,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from reweave_engine import __version__
-from reweave_engine.fingerprint import DEFAULT_CANDIDATE_BUDGET
+from reweave_engine.fingerprint import DEFAULT_CANDIDATE_BUDGET, DEFAULT_MAX_BUCKET
 from reweave_engine.parsing import DEFAULT_MIN_LINES
 from reweave_engine.report.html import render_html
-from reweave_engine.report.model import AuditReport
+from reweave_engine.report.model import AuditReport, Coverage
 from reweave_engine.scan import scan
 
 EXIT_OK = 0
@@ -100,6 +100,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _incomplete_notes(coverage: Coverage) -> list[str]:
+    notes: list[str] = []
+    if coverage.candidates_truncated:
+        notes += [
+            "  Note: the candidate budget was reached, so this scan is incomplete and",
+            "  understates duplication. The most similar pairs were kept. Raise --budget",
+            "  for full coverage.",
+            "",
+        ]
+    if coverage.units_in_oversized_buckets:
+        notes += [
+            f"  Note: {coverage.units_in_oversized_buckets:,} functions fell into groups of more "
+            f"than {DEFAULT_MAX_BUCKET} with",
+            "  matching fingerprints — usually generated code — too large to compare pair by",
+            "  pair. Matches among them may be missing from this report.",
+            "",
+        ]
+    return notes
+
+
 def _summary(report: AuditReport, limit: int = 5) -> str:
     coverage = report.coverage
     lines = [
@@ -119,16 +139,20 @@ def _summary(report: AuditReport, limit: int = 5) -> str:
             "  reimplementations need the full pipeline.",
             "",
         ]
-        return "\n".join(lines)
+        return "\n".join(lines + _incomplete_notes(coverage))
 
+    count = len(report.clusters)
     lines += [
-        f"  {report.total_removable_lines:,} removable lines across "
-        f"{len(report.clusters):,} clusters "
-        f"({report.remediable_clusters:,} safe to consolidate)",
+        f"  {report.total_removable_lines:,} lines in extra copies across {count:,} "
+        f"{'cluster' if count == 1 else 'clusters'} of structurally similar functions",
+        "  Matched on structure only — not yet checked for identical behavior, or for",
+        "  whether merging them would be a good idea.",
         "",
     ]
     for cluster in report.clusters[:limit]:
-        state = "safe" if cluster.safely_remediable else "needs review"
+        # Names the one fact this checks: whether every import in the cluster's files could be
+        # followed. Not whether a merge is safe — this build cannot judge that.
+        state = "imports traced" if cluster.safely_remediable else "untraced imports"
         churn = "—" if cluster.churn is None else str(cluster.churn)
         loose = "" if cluster.is_fully_connected else "  (partly linked)"
         lines.append(
@@ -139,14 +163,7 @@ def _summary(report: AuditReport, limit: int = 5) -> str:
     if len(report.clusters) > limit:
         lines.append(f"  … and {len(report.clusters) - limit:,} more")
     lines.append("")
-
-    if coverage.candidates_truncated:
-        lines += [
-            "  Note: the candidate budget was reached, so this scan is incomplete and",
-            "  understates duplication. Raise --budget for full coverage.",
-            "",
-        ]
-    return "\n".join(lines)
+    return "\n".join(lines + _incomplete_notes(coverage))
 
 
 def _write(path_text: str, content: str) -> Path:

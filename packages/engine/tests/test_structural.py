@@ -1,5 +1,8 @@
 """AST-structural detector behavior at the pair level."""
 
+import pytest
+
+import reweave_engine.structural as structural
 from reweave_engine.detector import LoadedUnit
 from reweave_engine.structural import AstStructuralDetector
 from reweave_shared import Language, Verdict
@@ -72,3 +75,34 @@ class TestContracts:
         second = detector.judge(load("a", CLAMP_A), load("b", CLAMP_B))
         assert first.metrics == second.metrics
         assert first.verdict == second.verdict
+
+
+class TestTokenMemo:
+    def test_each_unit_is_normalized_once_across_its_pairs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A unit in thirteen candidate pairs used to be parsed thirteen times."""
+        seen: list[str] = []
+        real = structural.normalize_source
+
+        def counting(
+            source: str, language: Language, *, tsx: bool = False, indexed: bool = True
+        ) -> list[str]:
+            seen.append(source)
+            return real(source, language, tsx=tsx, indexed=indexed)
+
+        monkeypatch.setattr(structural, "normalize_source", counting)
+        detector = AstStructuralDetector()
+        a, b, c = load("a", CLAMP_A), load("b", CLAMP_B), load("c", UNRELATED)
+        detector.judge(a, b)
+        detector.judge(a, c)
+        detector.judge(b, c)
+        assert sorted(seen) == sorted([CLAMP_A, CLAMP_B, UNRELATED])
+
+    def test_memo_is_keyed_by_text_not_by_the_callers_hash(self) -> None:
+        """`content_hash` is whatever the caller wrote — the benchmark writes placeholders.
+        Two different bodies sharing one must not share tokens."""
+        detector = AstStructuralDetector()
+        first, second = load("same", CLAMP_A), load("same", UNRELATED)
+        assert first.unit.content_hash == second.unit.content_hash
+        assert detector.judge(first, second).verdict is Verdict.NOT_DUPLICATE

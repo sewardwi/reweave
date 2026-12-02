@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from reweave_engine.cli import (
     EXIT_FINDINGS,
     EXIT_NOTHING_TO_SCAN,
@@ -17,6 +19,7 @@ from reweave_engine.cli import (
     EXIT_USAGE,
     main,
 )
+from reweave_engine.fingerprint import DEFAULT_MAX_BUCKET
 from reweave_engine.report import SCHEMA_VERSION, render_html
 from reweave_engine.scan import discover_files, scan
 
@@ -257,3 +260,61 @@ class TestCli:
         )
         assert json.loads(out_json.read_text())["schema_version"] == SCHEMA_VERSION
         assert out_html.read_text().startswith("<!doctype html>")
+
+
+class TestWording:
+    """Stage 1 compares structure. Nothing the report prints may claim more than that — not
+    identical behavior, and not that a merge would be safe or wise (D16, D17)."""
+
+    OVERCLAIMS = ("safe to consolidate", "copies of one behavior", "needs review")
+
+    def test_html_claims_only_what_was_checked(self, tmp_path: Path) -> None:
+        root = make_repo(tmp_path, {"money.py": DUPLICATED, "cash.py": DUPLICATE_TWIN})
+        page = render_html(scan(root, use_git=False), root=root).lower()
+        for phrase in self.OVERCLAIMS:
+            assert phrase not in page
+        assert "these clusters match on structure" in page
+        assert "imports traced" in page or "untraced imports" in page
+
+    def test_cli_summary_claims_only_what_was_checked(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = make_repo(tmp_path, {"money.py": DUPLICATED, "cash.py": DUPLICATE_TWIN})
+        main(["scan", str(root), "--no-git"])
+        out = capsys.readouterr().out.lower()
+        for phrase in (*self.OVERCLAIMS, "[safe]"):
+            assert phrase not in out
+        assert "matched on structure only" in out
+
+
+class TestIncompleteScans:
+    """A clean-looking result from an incomplete scan is the case where the note matters most."""
+
+    @staticmethod
+    def generated_family(tmp_path: Path) -> Path:
+        # One more structurally identical function than a bucket may hold: every band bucket
+        # overflows, so no pair is enumerated and nothing is found.
+        body = "".join(
+            f"def handler_{i}(event):\n    payload = event + 1\n    return payload\n\n\n"
+            for i in range(DEFAULT_MAX_BUCKET + 1)
+        )
+        return make_repo(tmp_path, {"generated.py": body})
+
+    def test_oversized_groups_reach_the_report(self, tmp_path: Path) -> None:
+        report = scan(self.generated_family(tmp_path), use_git=False)
+        assert report.clusters == []
+        assert report.coverage.units_in_oversized_buckets == DEFAULT_MAX_BUCKET + 1
+        assert report.coverage.oversized_buckets > 0
+
+    def test_empty_html_still_says_the_scan_was_incomplete(self, tmp_path: Path) -> None:
+        root = self.generated_family(tmp_path)
+        page = render_html(scan(root, use_git=False), root=root)
+        assert "No duplicate logic found" in page
+        assert "This scan was incomplete" in page
+        assert "Some matches were not compared" in page
+
+    def test_empty_cli_summary_still_says_the_scan_was_incomplete(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        main(["scan", str(self.generated_family(tmp_path)), "--no-git"])
+        assert "too large to compare" in capsys.readouterr().out

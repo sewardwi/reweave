@@ -251,8 +251,11 @@ def extract_imports(source: str, path: str, language: Language) -> FileImports:
     tsx = path.endswith(".tsx")
     parser = get_parser(language, tsx=tsx)
     data = source.encode("utf-8")
-    root = parser.parse(data).root_node
+    return imports_from_tree(parser.parse(data).root_node, data, path, language)
 
+
+def imports_from_tree(root: Node, data: bytes, path: str, language: Language) -> FileImports:
+    """`extract_imports` for a caller that has already parsed the file."""
     if language is Language.PYTHON:
         return _python_imports(root, data, path)
     return _js_imports(root, data, path)

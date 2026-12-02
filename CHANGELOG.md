@@ -42,8 +42,34 @@ done" below before reading any number here as a product claim.
   now exercised.
 - The CLI's documented example writes its report outside the scanned tree, and `audit.json` /
   `audit.html` are gitignored. A report embeds verbatim excerpts of whatever was scanned.
+- **Report wording now claims only what stage 1 checked** *(user-visible copy — flagged for
+  owner review)*. "Safe to consolidate" / "Needs review" became "Imports traced" / "Untraced
+  imports". That badge only ever meant every import in the cluster's own files could be
+  followed. It never meant a merge was safe, and stage 1 cannot judge that. "Removable lines" is
+  now "lines in extra copies", "copies of one behavior" is "structurally similar functions", and
+  the CLI and HTML both say up front that clusters match on structure and have not been checked
+  for behavior or advisability. The JSON field `safely_remediable` is unchanged (schema v1).
+- File discovery asks git (`ls-files --cached --others --exclude-standard`) inside a work tree,
+  so `.gitignore` is honoured exactly; `SKIP_DIRS` still applies on top. Outside git, the walk
+  now prunes skipped directories instead of visiting and discarding everything inside them.
+  Scanning this repository no longer picks up the corpus miner's gitignored OSS clones — 131 of
+  the 192 files it used to scan, and nearly every cluster it reported.
+- Under the candidate budget, the pairs kept are those that collided in the most LSH bands —
+  the most similar — instead of the lowest-indexed, which favoured files that sort first.
+- Oversized LSH buckets are reported (`oversized_buckets`, `units_in_oversized_buckets` in
+  coverage; a note in the CLI and HTML), including on an otherwise empty result, where a silent
+  gap would read as a clean bill.
+- Each file is parsed once by the call graph (was three times), each unit is normalized once per
+  scan by the structural detector (was once per candidate pair), and each file is read once.
+- All git calls go through `reweave_engine.git.run_git`, which disables `core.fsmonitor` (a repo's
+  local config must not make us run a command), prints paths unquoted, and clears the
+  repository-locating variables git exports into hooks.
 
 ### Fixed
+- Churn read zero for every file when scanning a subdirectory of a repository: git printed
+  paths from the repository top, the scan keyed them from the scan root, and nothing matched.
+  The false zeros also skewed blast-radius ranking. `git log --relative` fixes it. A directory
+  with no readable history now reports churn as unavailable rather than as zero.
 - Circular import between `report.html` and `scan` (snippet reading moved to
   `report.snippets`); import order is now covered by tests.
 - Repo-eval provenance: the ship-gate record described the scanned repository as "a private
@@ -69,7 +95,12 @@ done" below before reading any number here as a product claim.
   are now corrected. Gate *values* were deliberately left at 0.57/0.47 pending a decision —
   raising them is a ratchet change, not a cleanup.
 - Holdout (44 pairs) deliberately not scored. It stays sealed until the Phase 1 gate.
-- 189 tests pass; `pyright --strict` reports 0 errors.
+- 209 tests pass; `pyright --strict` reports 0 errors.
+- Scan hygiene changes: **pair benchmark unchanged** (train 0.614 / 0.556). Scanning the same
+  tree before and after yields identical clusters, pairs and coverage; only churn values differ,
+  which was the bug. File discovery on this repository: 2.61 s → 0.06 s. Full self-scan:
+  8.9 s → 0.6 s, though most of that is no longer scanning 131 gitignored files. On an identical
+  file set (`benchmarks/.cache`, 131 files) a scan went 3.9 s → 3.3 s.
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.

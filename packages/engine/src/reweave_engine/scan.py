@@ -11,6 +11,7 @@ shape of anything around them.
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,9 +19,20 @@ from typing import Final
 
 from reweave_engine.cluster import file_churn, rank_clusters
 from reweave_engine.detector import LoadedUnit, PairDetector
-from reweave_engine.fingerprint import DEFAULT_CANDIDATE_BUDGET, generate_candidates, signature
+from reweave_engine.fingerprint import (
+    DEFAULT_CANDIDATE_BUDGET,
+    CandidateSet,
+    generate_candidates,
+    signature,
+)
+from reweave_engine.git import run_git
 from reweave_engine.normalize import normalize_source, shingles
-from reweave_engine.parsing import DEFAULT_MIN_LINES, ExtractedUnit, extract_file, language_for_path
+from reweave_engine.parsing import (
+    DEFAULT_MIN_LINES,
+    ExtractedUnit,
+    extract_units,
+    language_for_path,
+)
 from reweave_engine.paths import is_test_path
 from reweave_engine.report.model import (
     SCHEMA_VERSION,
@@ -63,6 +75,39 @@ SKIP_DIRS: Final[frozenset[str]] = frozenset(
 )
 
 
+def _git_listed_files(root: Path) -> list[Path] | None:
+    """Files git would show for ``root``: tracked, plus untracked-but-not-ignored.
+
+    Asking git is the only way to honour ``.gitignore`` exactly — nested ignore files, negation,
+    global excludes — without reimplementing its matcher. Returns None when git cannot answer,
+    and also when ``root`` is itself ignored by an enclosing repository: someone scanning a
+    directory their dotfiles repo ignores wants that directory scanned, not an empty result.
+    """
+    if run_git(root, "rev-parse", "--is-inside-work-tree") != "true\n":
+        return None
+    if run_git(root, "check-ignore", "-q", ".") is not None:
+        return None
+    listed = run_git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    if listed is None:
+        return None
+    return [Path(entry) for entry in listed.split("\0") if entry]
+
+
+def _walked_files(root: Path, skip_dirs: frozenset[str]) -> list[Path]:
+    """Every file under ``root``, never descending into a skipped directory.
+
+    Pruning during the walk rather than filtering after it is the point: a JavaScript project's
+    ``node_modules`` can hold more files than the rest of the repository combined, and visiting
+    each one just to discard it was most of the scan's wall time.
+    """
+    found: list[Path] = []
+    for directory, subdirectories, filenames in os.walk(root):
+        subdirectories[:] = [name for name in subdirectories if name not in skip_dirs]
+        base = Path(directory).relative_to(root)
+        found.extend(base / name for name in filenames)
+    return found
+
+
 def discover_files(
     root: Path,
     *,
@@ -71,23 +116,34 @@ def discover_files(
 ) -> dict[str, str]:
     """Read every supported source file under ``root``, keyed by repo-relative path.
 
+    Inside a git work tree, the file list comes from git, so anything ``.gitignore`` excludes is
+    excluded here too — build output, caches, local clones of other projects. ``SKIP_DIRS``
+    applies on top, for vendored trees that are committed anyway. Outside git, the directory is
+    walked with ``SKIP_DIRS`` alone.
+
     Test code is excluded by default. Parallel test cases repeat themselves on purpose, each
     pinning a distinct contract, so they dominate the candidate list while almost never being
     worth consolidating — measured on a real repository, they were five of eight false positives.
     """
+    listed = _git_listed_files(root)
+    candidates = listed if listed is not None else _walked_files(root, skip_dirs)
+
     files: dict[str, str] = {}
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(root)
+    # Sorted as paths, not strings, so the order — and with it unit indices, candidate order and
+    # every downstream tie-break — matches what a sorted directory walk produces.
+    for relative in sorted(candidates):
         if any(part in skip_dirs for part in relative.parts[:-1]):
             continue
         if not include_tests and is_test_path(relative):
             continue
-        if language_for_path(path) is None:
+        if language_for_path(relative) is None:
+            continue
+        path = root / relative
+        if not path.is_file():
+            # Tracked but deleted from the working tree, or a submodule's directory entry.
             continue
         try:
-            files[str(path.relative_to(root))] = path.read_text(encoding="utf-8", errors="replace")
+            files[str(relative)] = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             # An unreadable file is a coverage gap, not a crash.
             continue
@@ -111,10 +167,11 @@ def detect_duplicates(
     *,
     detector: PairDetector | None = None,
     budget: int = DEFAULT_CANDIDATE_BUDGET,
-) -> tuple[list[Finding], int, int, bool]:
+) -> tuple[list[Finding], CandidateSet]:
     """Run candidate generation and judging.
 
-    Returns ``(surfaceable findings, candidates considered, total possible pairs, truncated)``.
+    Returns the surfaceable findings and the candidate set, whose counts describe what was and
+    was not compared.
     """
     active = detector or AstStructuralDetector()
     signatures = [
@@ -129,8 +186,7 @@ def detect_duplicates(
         if finding.is_surfaceable:
             findings.append(finding)
 
-    total_pairs = len(units) * (len(units) - 1) // 2
-    return findings, candidates.considered, total_pairs, candidates.truncated
+    return findings, candidates
 
 
 def scan(
@@ -150,13 +206,11 @@ def scan(
 
     files = discover_files(root, include_tests=include_tests)
     units: list[ExtractedUnit] = []
-    for path in files:
-        units.extend(extract_file(root / path, min_lines=min_lines, root=root))
+    for path, source in files.items():
+        units.extend(extract_units(source, path, min_lines=min_lines))
 
     active = detector or AstStructuralDetector()
-    findings, considered, total_pairs, truncated = detect_duplicates(
-        units, detector=active, budget=budget
-    )
+    findings, candidates = detect_duplicates(units, detector=active, budget=budget)
 
     graph = build_symbol_graph(files)
 
@@ -210,9 +264,11 @@ def scan(
         files_scanned=len(files),
         units_extracted=len(units),
         lines_in_units=sum(unit.line_count for unit in units),
-        candidate_pairs=considered,
-        total_possible_pairs=total_pairs,
-        candidates_truncated=truncated,
+        candidate_pairs=candidates.considered,
+        total_possible_pairs=len(units) * (len(units) - 1) // 2,
+        candidates_truncated=candidates.truncated,
+        oversized_buckets=candidates.oversized_buckets,
+        units_in_oversized_buckets=candidates.units_in_oversized_buckets,
         files_fully_resolved=sum(1 for path in files if graph.is_fully_resolved(path)),
         unresolved_by_reason={
             reason.value: count
