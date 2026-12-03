@@ -20,7 +20,7 @@ from reweave_engine.cli import (
     main,
 )
 from reweave_engine.fingerprint import DEFAULT_MAX_BUCKET
-from reweave_engine.report import SCHEMA_VERSION, render_html
+from reweave_engine.report import SCHEMA_VERSION, Coverage, render_html
 from reweave_engine.scan import discover_files, scan
 
 DUPLICATED = """
@@ -348,23 +348,72 @@ class TestTsxScan:
     ) -> None:
         import reweave_engine.scan as scan_module
 
-        normalized: list[bool] = []
         inspected: list[bool] = []
-        real_normalize = scan_module.normalize_source
         real_dispatch = scan_module.dispatches_through_self
-
-        def normalize(source: str, language: object, *, tsx: bool = False, **kw: bool) -> list[str]:
-            normalized.append(tsx)
-            return real_normalize(source, language, tsx=tsx, **kw)  # type: ignore[arg-type]
 
         def dispatch(source: str, language: object, *, tsx: bool = False) -> bool:
             inspected.append(tsx)
             return real_dispatch(source, language, tsx=tsx)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(scan_module, "normalize_source", normalize)
         monkeypatch.setattr(scan_module, "dispatches_through_self", dispatch)
         twin = self.BADGE.replace("Badge", "Pill").replace("label", "text")
         root = make_repo(tmp_path, {"Badge.tsx": self.BADGE, "Pill.tsx": twin})
-        assert scan(root, use_git=False).clusters
-        assert normalized == [True, True]
+        report = scan(root, use_git=False)
+        assert report.clusters
+        # The plain TypeScript grammar reads JSX as errors, so a clean parse is the evidence.
+        assert report.coverage.units_by_language == {"tsx": 2}
+        assert report.coverage.unit_parse_errors_by_language == {}
         assert inspected and all(inspected)
+
+
+class TestParseErrorCoverage:
+    """How many functions were compared on a partial syntax tree, per grammar. A wrong grammar
+    once put 44% of a repository's functions there, and nothing in the report said so."""
+
+    # Class methods with TypeScript annotations do not parse outside their class.
+    METHODS = "".join(
+        f"class Store{i} {{\n"
+        f"  public load{i}(key: string): number {{\n"
+        "    const size = key.length;\n"
+        "    return size + 1;\n"
+        "  }\n"
+        "}\n"
+        for i in range(3)
+    )
+
+    def test_counts_reach_the_report(self, tmp_path: Path) -> None:
+        root = make_repo(tmp_path, {"store.ts": self.METHODS, "money.py": DUPLICATED})
+        coverage = scan(root, use_git=False).coverage
+        assert coverage.units_by_language["typescript"] == 3
+        assert coverage.unit_parse_errors_by_language == {"typescript": 3}
+        assert "python" not in coverage.unit_parse_errors_by_language
+
+    def test_summary_names_only_languages_over_the_line(self) -> None:
+        coverage = Coverage(
+            files_scanned=10,
+            units_extracted=1200,
+            lines_in_units=9000,
+            candidate_pairs=0,
+            total_possible_pairs=0,
+            candidates_truncated=False,
+            files_fully_resolved=10,
+            units_by_language={"python": 1000, "typescript": 200},
+            # 1% of the Python is under the line; 17% of the TypeScript is over it.
+            unit_parse_errors_by_language={"python": 10, "typescript": 34},
+        )
+        assert coverage.parse_error_summary() == "TypeScript 34 of 200 (17%)"
+
+    def test_cli_and_html_say_so(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        root = make_repo(tmp_path, {"store.ts": self.METHODS})
+        main(["scan", str(root), "--no-git"])
+        assert "did not parse cleanly" in capsys.readouterr().out
+        page = render_html(scan(root, use_git=False), root=root)
+        assert "Some functions did not parse cleanly" in page
+        assert "TypeScript 3 of 3 (100%)" in page
+
+    def test_a_clean_scan_says_nothing(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = make_repo(tmp_path, {"money.py": DUPLICATED})
+        main(["scan", str(root), "--no-git"])
+        assert "parse cleanly" not in capsys.readouterr().out
