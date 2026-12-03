@@ -8,6 +8,19 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **Realism suite** (`make realism`, `benchmarks/run_realism.py`, `benchmarks/realism.toml`).
+  Six pinned public repositories, each chosen for a shape where reading goes wrong: src-layout
+  Python (flask), a flat package (starlette), a two-root Python monorepo (hatch), a React/TSX
+  monorepo (excalidraw), CommonJS (express), and scale (superset, behind `--all`). Each run
+  checks health bounds (per-grammar parse-error share, function count, fully-resolved share,
+  cross-file references) and hand-checked facts (a caller that exists, a hole that is real, a
+  file that should be read). A `known_gap` fact is reported rather than failed, and the run
+  fails once it starts holding, so a fix cannot land without updating the record. Not in CI:
+  it needs the network on first run.
+- The report's coverage section counts functions per grammar and how many of them did not
+  parse cleanly on their own (`units_by_language`, `unit_parse_errors_by_language`; additive,
+  schema stays `reweave.audit/v2`). The CLI and HTML report say so when a grammar passes 2%.
+  That is the number the TSX grammar bug would have moved, from about 1% to 44%.
 - tree-sitter parsing for Python, JavaScript, TypeScript and TSX; function/method extraction
   with spans and sha256 content hashes (`parsing/`).
 - AST normalization — alpha-renamed identifiers, erased literals, operators preserved —
@@ -118,6 +131,17 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
+- Realism suite, first run (main at `146f2a8`): 36 pass, 7 known gaps, 0 failing. **Plain
+  TypeScript functions fail to parse on their own at 20% (excalidraw) and 24% (superset)**,
+  against 0% for Python. A class or object-literal method read outside its class does not
+  parse (`public destroy(): void {`), so its similarity is computed on an error-recovered
+  tree. Recorded as a bound; the fix (parse methods inside a wrapper) is a detection change
+  for its own PR. The known gaps are bugs the suite found on the first run:
+  `SKIP_DIRS` drops any directory named `build` or `venv`, even a Python package, so hatch's
+  `build` command and virtualenv code were never scanned; `is_test_path` drops hatch's
+  `cli/test` command; `require('..')` naming the repository root resolves to nothing;
+  bare package names (`require('content-type')`) read as possible path aliases. Two more are
+  fixed by PR #7 (default imports, barrel re-exports).
 - `ast_structural_v1`, corpus v1.1 **train split (118 of 162 pairs): precision 0.614, recall
   0.556**, f1 0.583 — 35 TP / 22 FP / 28 FN / 33 TN.
 - Comparison on the same split: `token_overlap_v1` 0.583/0.444 (fails the recall gate);
