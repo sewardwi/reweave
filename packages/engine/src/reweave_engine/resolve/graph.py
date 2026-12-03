@@ -28,12 +28,12 @@ from dataclasses import dataclass, field
 
 from tree_sitter import Node
 
-from reweave_engine.parsing.extract import extract_units
-from reweave_engine.parsing.languages import get_parser, language_for_path
+from reweave_engine.parsing.extract import extract_units_from_tree
+from reweave_engine.parsing.languages import parser_for_path
 from reweave_engine.resolve.imports import (
     Unresolved,
     UnresolvedReason,
-    extract_imports,
+    imports_from_tree,
     resolve_specifier,
 )
 from reweave_shared import CodeUnit, Language
@@ -115,16 +115,19 @@ def _walk(node: Node) -> list[Node]:
     return out
 
 
-def _called_names(source: str, path: str, language: Language) -> list[tuple[str, int]]:
+@dataclass(frozen=True, slots=True)
+class _Parsed:
+    language: Language
+    data: bytes
+    root: Node
+
+
+def _called_names(root: Node, data: bytes, language: Language) -> list[tuple[str, int]]:
     """Bare-identifier call sites in a file, as ``(name, line)``.
 
     Member calls are skipped rather than counted: they belong to a graph we do not build, and
     treating them as unresolved would bury the genuine holes under thousands of `self.x()` calls.
     """
-    parser = get_parser(language, tsx=path.endswith(".tsx"))
-    data = source.encode("utf-8")
-    root = parser.parse(data).root_node
-
     call_types = {"call"} if language is Language.PYTHON else {"call_expression"}
     found: list[tuple[str, int]] = []
     for node in _walk(root):
@@ -143,15 +146,19 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
     graph = SymbolGraph()
     known_files = frozenset(files)
 
-    languages: dict[str, Language] = {}
-    for path in files:
-        language = language_for_path(path)
-        if language is not None:
-            languages[path] = language
+    # Each file is parsed once and the tree shared by all three passes; parsing per pass tripled
+    # the cost of the graph for no change in its contents.
+    parsed: dict[str, _Parsed] = {}
+    for path, source in files.items():
+        resolved = parser_for_path(path)
+        if resolved is not None:
+            language, parser = resolved
+            data = source.encode("utf-8")
+            parsed[path] = _Parsed(language, data, parser.parse(data).root_node)
 
     # Pass 1: definitions.
-    for path in languages:
-        for extracted in extract_units(files[path], path):
+    for path, tree in parsed.items():
+        for extracted in extract_units_from_tree(tree.root, tree.data, path, tree.language):
             # The qualified name (`Client.send`) is for humans; resolution matches on the bare
             # name, since that is what a caller writes.
             bare = extracted.unit.name.rsplit(".", 1)[-1]
@@ -159,8 +166,9 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
 
     # Pass 2: imports, with every decline recorded.
     imported: dict[str, dict[str, tuple[str, str]]] = {}
-    for path, language in languages.items():
-        file_imports = extract_imports(files[path], path, language)
+    for path, tree in parsed.items():
+        language = tree.language
+        file_imports = imports_from_tree(tree.root, tree.data, path, language)
         graph.unresolved.extend(file_imports.unresolved)
 
         for namespace in file_imports.namespace_imports:
@@ -188,9 +196,9 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
         imported[path] = local
 
     # Pass 3: references.
-    for path, language in languages.items():
+    for path, tree in parsed.items():
         local_imports = imported.get(path, {})
-        for name, line in _called_names(files[path], path, language):
+        for name, line in _called_names(tree.root, tree.data, tree.language):
             target_path: str | None = None
             target_name = name
 

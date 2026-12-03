@@ -1,6 +1,7 @@
 """MinHash signatures and LSH candidate generation."""
 
 from reweave_engine.fingerprint import (
+    DEFAULT_BANDS,
     DEFAULT_PERMUTATIONS,
     band_keys,
     estimate_jaccard,
@@ -82,3 +83,33 @@ class TestCandidateGeneration:
         sigs = [signature(shingle_set(0, 60)) for _ in range(50)]
         assert generate_candidates(sigs, max_bucket=10).pairs == []
         assert generate_candidates(sigs, max_bucket=100).pairs != []
+
+    def test_oversized_buckets_are_reported_not_hidden(self) -> None:
+        """A skipped bucket is a coverage gap, and the count of who sat in it must survive."""
+        sigs = [signature(shingle_set(0, 60)) for _ in range(50)]
+        sigs.append(signature(shingle_set(9_000, 60)))
+        result = generate_candidates(sigs, max_bucket=10)
+        assert result.oversized_buckets == DEFAULT_BANDS  # one family, one bucket per band
+        assert result.units_in_oversized_buckets == 50
+
+    def test_budget_keeps_the_most_similar_pairs(self) -> None:
+        """Truncation used to keep the lowest-indexed pairs — the files that sort first — no
+        matter how weak they were. The budget must spend itself on the strongest candidates."""
+
+        def handmade(shared: tuple[int, ...], start: int) -> tuple[int, ...]:
+            return shared + tuple(range(start, start + DEFAULT_PERMUTATIONS - len(shared)))
+
+        weak_a = handmade((1, 2, 3, 4), 1_000)  # meets weak_b in band 0 only
+        weak_b = handmade((1, 2, 3, 4), 2_000)
+        strong = handmade((), 3_000)  # meets its twin in every band
+
+        result = generate_candidates([weak_a, weak_b, strong, strong], budget=1)
+        assert result.pairs == [(2, 3)]
+        assert result.considered == 2
+        assert result.dropped_to_budget == 1
+
+    def test_kept_pairs_stay_in_index_order_under_a_budget(self) -> None:
+        """Downstream ordering must not depend on whether the budget was reached."""
+        sigs = [signature(shingle_set(0, 60)) for _ in range(6)]
+        result = generate_candidates(sigs, budget=4)
+        assert result.pairs == sorted(result.pairs)

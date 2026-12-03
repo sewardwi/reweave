@@ -22,6 +22,7 @@ from reweave_shared import (
     ConsolidationAdvice,
     ExclusionRule,
     Finding,
+    Language,
     Measurement,
     PairMetrics,
     Verdict,
@@ -55,7 +56,14 @@ def _jaccard(left: set[str], right: set[str]) -> float:
 
 
 class AstStructuralDetector:
-    """Structural similarity over alpha-renamed AST token streams."""
+    """Structural similarity over alpha-renamed AST token streams.
+
+    Normalized tokens are memoized per instance, keyed by language and source text, because a
+    unit appears in as many candidate pairs as it has near-neighbours — fourteen copies of one
+    method are fourteen units in thirteen pairs each — and re-parsing it for every pair was most
+    of this detector's cost. The memo holds token streams for every unit judged, so construct
+    one detector per scan rather than sharing one across scans.
+    """
 
     def __init__(
         self,
@@ -69,6 +77,7 @@ class AstStructuralDetector:
         self._uncertain_band = uncertain_band
         self._shingle_width = shingle_width
         self._indexed = indexed_identifiers
+        self._token_memo: dict[tuple[Language, str], list[str]] = {}
 
     @property
     def name(self) -> str:
@@ -76,7 +85,15 @@ class AstStructuralDetector:
         return f"ast_structural_v1{suffix}"
 
     def _tokens(self, unit: LoadedUnit) -> list[str]:
-        return normalize_source(unit.text, unit.unit.language, indexed=self._indexed)
+        # Keyed on the text itself, not `content_hash`: the hash is whatever the caller put in
+        # the CodeUnit, and a caller that left it a placeholder must get correct tokens, not
+        # another unit's.
+        key = (unit.unit.language, unit.text)
+        tokens = self._token_memo.get(key)
+        if tokens is None:
+            tokens = normalize_source(unit.text, unit.unit.language, indexed=self._indexed)
+            self._token_memo[key] = tokens
+        return tokens
 
     def judge(self, left: LoadedUnit, right: LoadedUnit) -> Finding:
         left_tokens = self._tokens(left)

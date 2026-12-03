@@ -142,11 +142,24 @@ def extract_units(
     language, parser = resolved
 
     data = source.encode("utf-8")
-    tree = parser.parse(data)
+    return extract_units_from_tree(
+        parser.parse(data).root_node, data, path, language, min_lines=min_lines
+    )
+
+
+def extract_units_from_tree(
+    root: Node,
+    data: bytes,
+    path: str,
+    language: Language,
+    *,
+    min_lines: int = DEFAULT_MIN_LINES,
+) -> list[ExtractedUnit]:
+    """`extract_units` for a caller that has already parsed the file."""
     wanted = _FUNCTION_NODES[language]
 
     units: list[ExtractedUnit] = []
-    for node in _walk(tree.root_node):
+    for node in _walk(root):
         if node.type not in wanted:
             continue
 

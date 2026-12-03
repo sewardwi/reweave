@@ -4,11 +4,17 @@ One file, no network, no external assets — it has to open from a laptop with n
 `reweave-audit` runs on private code where phoning out for a font would be a betrayal of the
 whole pitch (D10).
 
-Form choices follow the data's job rather than habit. Nothing here is categorical: removable
-lines are *magnitude* (sequential blue, one hue), resolution coverage is *a ratio against a
-limit* (a meter, not a two-slice pie), and remediable/blocked is *state* (reserved status
-colors, always with an icon and a word so color never carries meaning alone). The single number
-the report leads with is a hero figure, not a one-bar chart.
+Form choices follow the data's job rather than habit. Nothing here is categorical: lines in
+extra copies are *magnitude* (sequential blue, one hue), import coverage is *a ratio against a
+limit* (a meter, not a two-slice pie), and traced/untraced is *state* (a neutral or warning dot,
+always with a word so color never carries meaning alone). The single number the report leads
+with is a hero figure, not a one-bar chart.
+
+**Wording claims only what this build checked.** Stage 1 compares structure. It has not judged
+behavior, and it has not judged whether a merge would be wise (D16), so no label here says
+"duplicate behavior", "safe" or "should consolidate". The traced/untraced badge reports one
+narrow fact — whether every import in the cluster's own files could be followed — and is named
+for that fact rather than for the remediation decision it will one day feed.
 
 Accessibility, concretely: light and dark are each selected against their own surface rather
 than flipped; a full table view ships alongside the visual list via native `<details>`, so
@@ -20,7 +26,8 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
-from reweave_engine.report.model import AuditReport, ClusterReport
+from reweave_engine.fingerprint import DEFAULT_MAX_BUCKET
+from reweave_engine.report.model import AuditReport, ClusterReport, Coverage
 from reweave_engine.report.snippets import read_snippet
 
 #: Palette roles. Sequential blue for magnitude; reserved status colors for state; chrome and
@@ -38,7 +45,6 @@ _STYLE = """
   --border: rgba(11, 11, 11, 0.10);
   --seq: #2a78d6;
   --seq-track: #cde2fb;
-  --good: #0ca30c;
   --warn: #fab219;
   --shadow: 0 1px 2px rgba(11,11,11,.04), 0 8px 24px rgba(11,11,11,.05);
 }
@@ -48,7 +54,7 @@ _STYLE = """
     --surface: #1a1a19; --plane: #0d0d0d; --ink: #ffffff; --ink-2: #c3c2b7;
     --ink-muted: #898781; --rule: #2c2c2a; --baseline: #383835;
     --border: rgba(255,255,255,0.10);
-    --seq: #3987e5; --seq-track: #184f95; --good: #0ca30c; --warn: #fab219;
+    --seq: #3987e5; --seq-track: #184f95; --warn: #fab219;
     --shadow: none;
   }
 }
@@ -57,7 +63,7 @@ _STYLE = """
   --surface: #1a1a19; --plane: #0d0d0d; --ink: #ffffff; --ink-2: #c3c2b7;
   --ink-muted: #898781; --rule: #2c2c2a; --baseline: #383835;
   --border: rgba(255,255,255,0.10);
-  --seq: #3987e5; --seq-track: #184f95; --good: #0ca30c; --warn: #fab219;
+  --seq: #3987e5; --seq-track: #184f95; --warn: #fab219;
   --shadow: none;
 }
 
@@ -111,9 +117,12 @@ h2 { font-size: 15px; font-weight: 640; margin: 28px 0 4px; }
 .section-note { font-size: 12.5px; color: var(--ink-muted); margin: 0 0 12px; }
 
 .cluster { padding: 18px 20px; margin-bottom: 12px; }
-.cluster-top { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
-.cluster-title { font-weight: 600; font-size: 14.5px; }
-.cluster-sub { color: var(--ink-2); font-size: 12.5px; margin-top: 3px; }
+.cluster-top { display: flex; flex-wrap: wrap; justify-content: space-between;
+  gap: 8px 16px; align-items: flex-start; }
+.cluster-top > div { min-width: 0; }
+.cluster-title { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; }
+.cluster-sub { color: var(--ink-2); font-size: 12.5px; margin-top: 3px;
+  overflow-wrap: anywhere; }
 .bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   gap: 10px; margin: 12px 0 4px; }
 .bar-track { min-width: 0; }
@@ -121,11 +130,11 @@ h2 { font-size: 15px; font-weight: 640; margin: 28px 0 4px; }
 .bar-value { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums;
   white-space: nowrap; }
 
-.badge { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+.badge { display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
   font-size: 12px; font-weight: 550; color: var(--ink-2);
   border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px; }
 .badge .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.badge.ok .dot { background: var(--good); }
+.badge.neutral .dot { background: var(--ink-muted); }
 .badge.blocked .dot { background: var(--warn); }
 
 .metrics { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 10px;
@@ -218,10 +227,10 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
 
 def _badge(cluster: ClusterReport) -> str:
     if cluster.safely_remediable:
-        return '<span class="badge ok"><span class="dot"></span>Safe to consolidate</span>'
+        return '<span class="badge neutral"><span class="dot"></span>Imports traced</span>'
     reasons = ", ".join(reason.replace("_", " ") for reason in cluster.blocked_reasons)
     detail = f" — {_esc(reasons)}" if reasons else ""
-    return f'<span class="badge blocked"><span class="dot"></span>Needs review{detail}</span>'
+    return f'<span class="badge blocked"><span class="dot"></span>Untraced imports{detail}</span>'
 
 
 def _cluster_card(cluster: ClusterReport, root: Path, widest: int, *, with_code: bool) -> str:
@@ -239,12 +248,12 @@ def _cluster_card(cluster: ClusterReport, root: Path, widest: int, *, with_code:
         f"</div>{_badge(cluster)}</div>",
         '<div class="bar-row"><div class="bar-track">',
         f'<div class="bar" style="width:{width}%" role="img" '
-        f'aria-label="{cluster.removable_lines} removable lines"></div></div>',
+        f'aria-label="{cluster.removable_lines} lines in extra copies"></div></div>',
         f'<span class="bar-value">{cluster.removable_lines:,} lines</span>',
         "</div>",
         '<div class="metrics">'
-        f"<span>Removable lines <b>{cluster.removable_lines:,}</b></span>"
-        f"<span>Resolved call sites <b>{cluster.call_sites:,}</b></span>"
+        f"<span>Lines in extra copies <b>{cluster.removable_lines:,}</b></span>"
+        f"<span>Call sites found <b>{cluster.call_sites:,}</b></span>"
         f"<span>Commits (90d) <b>{churn}</b></span>"
         f"<span>Copies <b>{cluster.unit_count}</b></span>"
         f"<span>Weakest match <b>{round(cluster.weakest_edge * 100)}%</b></span>"
@@ -310,7 +319,7 @@ def _table(report: AuditReport) -> str:
         f'<td class="num">{cluster.call_sites:,}</td>'
         f'<td class="num">{"—" if cluster.churn is None else cluster.churn}</td>'
         f'<td class="num">{cluster.score:,.1f}</td>'
-        f"<td>{'Safe' if cluster.safely_remediable else 'Needs review'}</td>"
+        f"<td>{'Traced' if cluster.safely_remediable else 'Untraced'}</td>"
         "</tr>"
         for cluster in report.clusters
     ]
@@ -319,13 +328,39 @@ def _table(report: AuditReport) -> str:
         "<table><caption>Ranked by blast radius "
         f"({_esc(_score_method(report))}).</caption>"
         "<thead><tr><th>Symbol</th><th>Path</th><th class='num'>Copies</th>"
-        "<th class='num'>Removable</th><th class='num'>Call sites</th>"
-        "<th class='num'>Commits</th><th class='num'>Score</th><th>State</th></tr></thead>"
+        "<th class='num'>Extra lines</th><th class='num'>Call sites</th>"
+        "<th class='num'>Commits</th><th class='num'>Score</th><th>Imports</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></details>"
     )
 
 
+def _incomplete_notes(coverage: Coverage) -> list[str]:
+    """Everything that makes this scan less than complete, said plainly. Shown with or without
+    findings — an empty result from an incomplete scan is the case where it matters most."""
+    notes: list[str] = []
+    if coverage.candidates_truncated:
+        notes.append(
+            "<p><b>This scan was truncated.</b> The candidate budget was reached, so some "
+            "pairs were never compared and this report understates duplication. The pairs "
+            "kept were the most similar ones.</p>"
+        )
+    if coverage.units_in_oversized_buckets:
+        count = coverage.units_in_oversized_buckets
+        notes.append(
+            f"<p><b>Some matches were not compared.</b> {count:,} "
+            f"{_plural(count, 'function')} fell into groups of more than {DEFAULT_MAX_BUCKET} "
+            "with matching fingerprints — usually generated code — which are too large to "
+            "compare pair by pair. Matches among them may be missing from this report.</p>"
+        )
+    return notes
+
+
 def _empty(report: AuditReport) -> str:
+    incomplete = (
+        " This scan was incomplete, though — see the note at the bottom of the page."
+        if _incomplete_notes(report.coverage)
+        else ""
+    )
     return (
         '<section class="card empty">'
         '<div class="mark" aria-hidden="true">✳</div>'
@@ -333,9 +368,9 @@ def _empty(report: AuditReport) -> str:
         f"<p>Reweave read {report.coverage.units_extracted:,} "
         f"{_plural(report.coverage.units_extracted, 'function')} across "
         f"{report.coverage.files_scanned:,} {_plural(report.coverage.files_scanned, 'file')} "
-        "and found nothing worth consolidating. That is a good result, not an empty one — "
-        "though it also means this scan has nothing to show you, so treat it as a clean bill "
-        "rather than proof of absence.</p></section>"
+        "and found no structurally similar functions. That is a good result, not an empty one "
+        "— but this build compares structure only, so treat it as a clean bill rather than "
+        f"proof of absence.{incomplete}</p></section>"
     )
 
 
@@ -367,16 +402,17 @@ def render_html(report: AuditReport, *, root: Path | None = None, with_code: boo
             '<section class="card hero">',
             f'<div class="figure">{_compact(report.total_removable_lines)}'
             '<span class="unit">lines</span></div>',
-            '<p class="caption">Duplicated lines that would disappear if every cluster below '
-            "were consolidated. One implementation in each cluster survives, so this counts "
-            "the copies — not the total lines involved.</p>",
+            '<p class="caption">Lines in the extra copies: each cluster&rsquo;s total minus its '
+            "largest member, which is the most that merging it could remove. These clusters "
+            "match on structure. This build has not checked that their functions behave the "
+            "same, or that merging them would be a good idea.</p>",
             f'<p class="method">{report.duplicated_line_percent:.1f}% of the '
             f"{coverage.lines_in_units:,} lines Reweave parsed into functions.</p>",
             "</section>",
             '<div class="kpis">',
-            f'<div class="card kpi"><p class="label">Duplicate clusters</p>'
+            f'<div class="card kpi"><p class="label">Clusters</p>'
             f'<div class="value">{len(report.clusters):,}</div>'
-            f'<p class="note">{report.remediable_clusters:,} safe to consolidate</p></div>',
+            '<p class="note">matched on structure, not behavior</p></div>',
             f'<div class="card kpi"><p class="label">Functions scanned</p>'
             f'<div class="value">{_compact(coverage.units_extracted)}</div>'
             f'<p class="note">across {coverage.files_scanned:,} '
@@ -386,20 +422,22 @@ def render_html(report: AuditReport, *, root: Path | None = None, with_code: boo
             f'<p class="note">of {_compact(coverage.total_possible_pairs)} possible</p></div>',
             f'<div class="card kpi"><p class="label">Largest cluster</p>'
             f'<div class="value">{max(c.unit_count for c in report.clusters)}</div>'
-            '<p class="note">copies of one behavior</p></div>',
+            '<p class="note">structurally similar functions</p></div>',
             "</div>",
             '<section class="card meter-card">',
-            '<div class="meter-head"><span class="label">Files with a fully resolved call graph'
+            '<div class="meter-head"><span class="label">Files with every import traced'
             f'</span><span class="value">{coverage.files_fully_resolved:,} of '
             f"{coverage.files_scanned:,}</span></div>",
             f'<div class="meter"><i style="width:{coverage.resolution_percent}%"></i></div>',
-            '<p class="meter-note">Consolidation is only offered for files where every caller '
-            "is visible. Dynamic imports, wildcard imports and path aliases hide callers, so "
-            "those files are counted out rather than guessed at.</p>",
+            '<p class="meter-note">An import is traced when it leads to a file in this '
+            "repository or to an outside package. Wildcard imports, dynamic imports and path "
+            "aliases can&rsquo;t be followed without guessing, so files that use them are counted "
+            "out. Call-site counts are a floor either way: method calls like "
+            "<code>obj.fn()</code> are not counted.</p>",
             "</section>",
             "<h2>Clusters by blast radius</h2>",
-            '<p class="section-note">Ranked by removable lines, resolved call sites and recent '
-            "commits — the components are shown separately below each heading.</p>",
+            '<p class="section-note">Ranked by lines in extra copies, call sites found and '
+            "recent commits — the components are shown separately below each heading.</p>",
         ]
         for cluster in report.clusters:
             body.append(_cluster_card(cluster, source_root, widest, with_code=with_code))
@@ -414,14 +452,15 @@ def render_html(report: AuditReport, *, root: Path | None = None, with_code: boo
     body += [
         "<footer>",
         "<h3>How to read these numbers</h3><ul>",
-        "<li><b>Removable lines</b> — total lines in each cluster minus its largest member, "
-        "since one implementation has to survive.</li>",
+        "<li><b>Lines in extra copies</b> — total lines in each cluster minus its largest "
+        "member: the most a merge could remove, since one implementation has to survive. "
+        "Not a claim that the merge is right.</li>",
         "<li><b>Structural similarity</b> — overlap of normalized syntax trees with identifiers "
         "alpha-renamed; blind to renaming, sensitive to operators and argument order.</li>",
         "<li><b>Textual overlap</b> — raw token overlap, the measure text-based tools use. "
         "Shown beside the structural figure because the two disagreeing is informative.</li>",
         f"<li><b>Blast-radius score</b> — a published roll-up ({_esc(_score_method(report))}) "
-        "of removable lines, call sites and churn. The components above it are the "
+        "of lines in extra copies, call sites and churn. The components above it are the "
         "measurements; this is a ranking aid.</li>",
         f"<li>{_esc(churn_note)}</li>",
         "</ul>",
@@ -434,11 +473,7 @@ def render_html(report: AuditReport, *, root: Path | None = None, with_code: boo
             unresolved_rows,
             "</ul>",
         ]
-    if coverage.candidates_truncated:
-        body.append(
-            "<p><b>This scan was truncated.</b> The candidate budget was reached, so some "
-            "pairs were never compared and this report understates duplication.</p>"
-        )
+    body += _incomplete_notes(coverage)
     body += [
         f"<p>Reweave {_esc(report.tool_version)} · report schema "
         f"{_esc(report.schema_version)} · generated locally; no code left this machine.</p>",

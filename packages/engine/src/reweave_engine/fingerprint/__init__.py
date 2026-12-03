@@ -6,6 +6,7 @@ Phase 1, D5 stage 1.
 from reweave_engine.fingerprint.minhash import (
     DEFAULT_BANDS,
     DEFAULT_CANDIDATE_BUDGET,
+    DEFAULT_MAX_BUCKET,
     DEFAULT_PERMUTATIONS,
     CandidateSet,
     band_keys,
@@ -17,6 +18,7 @@ from reweave_engine.fingerprint.minhash import (
 __all__ = [
     "DEFAULT_BANDS",
     "DEFAULT_CANDIDATE_BUDGET",
+    "DEFAULT_MAX_BUCKET",
     "DEFAULT_PERMUTATIONS",
     "CandidateSet",
     "band_keys",

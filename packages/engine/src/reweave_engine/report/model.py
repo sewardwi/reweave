@@ -92,6 +92,10 @@ class Coverage:
     files_fully_resolved: int
     unresolved_by_reason: dict[str, int] = field(default_factory=dict[str, int])
     churn_available: bool = True
+    oversized_buckets: int = 0
+    """LSH buckets too large to enumerate pair by pair, and so skipped."""
+    units_in_oversized_buckets: int = 0
+    """Functions that sat in a skipped bucket; some of their matches may be missing."""
 
     @property
     def resolution_percent(self) -> int:
@@ -114,10 +118,6 @@ class AuditReport:
     @property
     def total_removable_lines(self) -> int:
         return sum(cluster.removable_lines for cluster in self.clusters)
-
-    @property
-    def remediable_clusters(self) -> int:
-        return sum(1 for cluster in self.clusters if cluster.safely_remediable)
 
     @property
     def duplicated_line_percent(self) -> float:
