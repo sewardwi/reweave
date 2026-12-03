@@ -243,13 +243,8 @@ def scan(
             for unit in item.cluster.units
             if (found := by_key.get((unit.path, unit.span.start_line))) is not None
         )
-        blocked = sorted(
-            {
-                unresolved.reason.value
-                for path in item.cluster.paths
-                for unresolved in graph.unresolved_for(path)
-                if not graph.is_fully_resolved(path)
-            }
+        untraced = sorted(
+            {hole.reason.value for path in item.cluster.paths for hole in graph.holes_for(path)}
         )
         clusters.append(
             ClusterReport(
@@ -260,8 +255,8 @@ def scan(
                 churn=item.blast_radius.churn if churn_available else None,
                 score=round(item.blast_radius.score, 2),
                 score_method=item.blast_radius.method,
-                safely_remediable=item.blast_radius.is_safely_remediable,
-                blocked_reasons=blocked,
+                imports_traced=item.blast_radius.imports_traced,
+                untraced_reasons=untraced,
                 edge_density=item.cohesion.edge_density,
                 weakest_edge=item.cohesion.weakest_edge,
                 dispatches_through_self=dispatches,

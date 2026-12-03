@@ -85,8 +85,14 @@ class BlastRadius:
         )
 
     @property
-    def is_safely_remediable(self) -> bool:
-        """False when any member file has references we could not resolve (PLAN.md §4)."""
+    def imports_traced(self) -> bool:
+        """Every import in the cluster's **own** files could be followed (PLAN.md §4).
+
+        Named for the one fact it checks, not for a decision it cannot make. It does not look at
+        callers elsewhere: `checkout.ts` reaching a member through `import * as m` carries the
+        hole on `checkout.ts`, and this stays ``True``. Phase 4 must not use it as a rewrite
+        gate without first checking incoming namespace imports into the members' files.
+        """
         return self.unresolved_paths == 0
 
 
