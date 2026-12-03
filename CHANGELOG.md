@@ -131,6 +131,17 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
+- Realism suite, first run (main at `146f2a8`): 36 pass, 7 known gaps, 0 failing. **Plain
+  TypeScript functions fail to parse on their own at 20% (excalidraw) and 24% (superset)**,
+  against 0% for Python. A class or object-literal method read outside its class does not
+  parse (`public destroy(): void {`), so its similarity is computed on an error-recovered
+  tree. Recorded as a bound; the fix (parse methods inside a wrapper) is a detection change
+  for its own PR. The known gaps are bugs the suite found on the first run:
+  `SKIP_DIRS` drops any directory named `build` or `venv`, even a Python package, so hatch's
+  `build` command and virtualenv code were never scanned; `is_test_path` drops hatch's
+  `cli/test` command; `require('..')` naming the repository root resolves to nothing;
+  bare package names (`require('content-type')`) read as possible path aliases. Two more are
+  fixed by PR #7 (default imports, barrel re-exports).
 - `ast_structural_v1`, corpus v1.1 **train split (118 of 162 pairs): precision 0.614, recall
   0.556**, f1 0.583 — 35 TP / 22 FP / 28 FN / 33 TN.
 - Comparison on the same split: `token_overlap_v1` 0.583/0.444 (fails the recall gate);
@@ -160,18 +171,6 @@ done" below before reading any number here as a product claim.
   `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
   sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
   `from . import json`, `from starlette import status` and a generated `_version` module.
-
-- Realism suite, first run (main at `146f2a8`): 36 pass, 7 known gaps, 0 failing. **Plain
-  TypeScript functions fail to parse on their own at 20% (excalidraw) and 24% (superset)**,
-  against 0% for Python. A class or object-literal method read outside its class does not
-  parse (`public destroy(): void {`), so its similarity is computed on an error-recovered
-  tree. Recorded as a bound; the fix (parse methods inside a wrapper) is a detection change
-  for its own PR. The known gaps are bugs the suite found on the first run:
-  `SKIP_DIRS` drops any directory named `build` or `venv`, even a Python package, so hatch's
-  `build` command and virtualenv code were never scanned; `is_test_path` drops hatch's
-  `cli/test` command; `require('..')` naming the repository root resolves to nothing;
-  bare package names (`require('content-type')`) read as possible path aliases. Two more are
-  fixed by PR #7 (default imports, barrel re-exports).
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
