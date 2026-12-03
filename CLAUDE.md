@@ -18,6 +18,7 @@ make dev         # postgres(pgvector) + redis + api + worker
 make check       # lint + typecheck + test + bench  ← what CI runs; run before every commit
 make bench       # pair benchmark, TRAIN split (the merge gate)
 make repo-eval   # repo-level eval (the ship gate)
+make realism     # pinned public repos: parse errors, resolution, hand-checked facts
 ```
 
 Scoring the holdout is `uv run python benchmarks/run_bench.py --split holdout`. Do this at phase
@@ -59,6 +60,9 @@ it" and vibes.
   red build green requires an ADR explaining why the gate was wrong.
 - The pair benchmark is the **merge** gate; the repo-level eval is the **ship** gate. Pair
   precision will always flatter us relative to production because production is wildly imbalanced.
+- Run `make realism` before merging a change to parsing, extraction, file discovery or
+  resolution. The pair benchmark cannot see how a whole repository is read; three Phase 1 bugs
+  lived there unnoticed. When a fix makes a `known_gap` fact hold, delete the `known_gap` line.
 - Label the D16 advisability question whenever you label a pair. It is nearly free while you are
   already reading the code, and impossible to reconstruct later.
 

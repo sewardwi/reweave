@@ -8,6 +8,15 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **Realism suite** (`make realism`, `benchmarks/run_realism.py`, `benchmarks/realism.toml`).
+  Six pinned public repositories, each chosen for a shape where reading goes wrong: src-layout
+  Python (flask), a flat package (starlette), a two-root Python monorepo (hatch), a React/TSX
+  monorepo (excalidraw), CommonJS (express), and scale (superset, behind `--all`). Each run
+  checks health bounds (per-grammar parse-error share, function count, fully-resolved share,
+  cross-file references) and hand-checked facts (a caller that exists, a hole that is real, a
+  file that should be read). A `known_gap` fact is reported rather than failed, and the run
+  fails once it starts holding, so a fix cannot land without updating the record. Not in CI:
+  it needs the network on first run.
 - The report's coverage section counts functions per grammar and how many of them did not
   parse cleanly on their own (`units_by_language`, `unit_parse_errors_by_language`; additive,
   schema stays `reweave.audit/v2`). The CLI and HTML report say so when a grammar passes 2%.
@@ -151,6 +160,18 @@ done" below before reading any number here as a product claim.
   `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
   sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
   `from . import json`, `from starlette import status` and a generated `_version` module.
+
+- Realism suite, first run (main at `146f2a8`): 36 pass, 7 known gaps, 0 failing. **Plain
+  TypeScript functions fail to parse on their own at 20% (excalidraw) and 24% (superset)**,
+  against 0% for Python. A class or object-literal method read outside its class does not
+  parse (`public destroy(): void {`), so its similarity is computed on an error-recovered
+  tree. Recorded as a bound; the fix (parse methods inside a wrapper) is a detection change
+  for its own PR. The known gaps are bugs the suite found on the first run:
+  `SKIP_DIRS` drops any directory named `build` or `venv`, even a Python package, so hatch's
+  `build` command and virtualenv code were never scanned; `is_test_path` drops hatch's
+  `cli/test` command; `require('..')` naming the repository root resolves to nothing;
+  bare package names (`require('content-type')`) read as possible path aliases. Two more are
+  fixed by PR #7 (default imports, barrel re-exports).
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.

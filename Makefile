@@ -5,7 +5,7 @@ SHELL := /bin/bash
 PY := uv run
 COMPOSE := docker compose -f infra/docker-compose.dev.yml
 
-.PHONY: help setup dev down lint fmt typecheck test bench repo-eval check clean
+.PHONY: help setup dev down lint fmt typecheck test bench repo-eval realism check clean
 
 help: ## Show available targets
 	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -47,6 +47,9 @@ bench: ## Pair benchmark — the CI merge gate (D12)
 
 repo-eval: ## Repo-level eval — the ship gate (D12). Slow; needs network on first run.
 	$(PY) python benchmarks/run_repo_eval.py
+
+realism: ## Realism suite — pinned public repos read end to end. Needs network on first run.
+	$(PY) python benchmarks/run_realism.py
 
 check: lint typecheck test bench ## Everything CI runs
 
