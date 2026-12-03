@@ -9,6 +9,11 @@ until it goes green, and the number stops meaning anything. So:
 * ``make bench -- --split holdout`` scores the holdout. Run it at phase gates only, record the
   result in the ADR or phase notes, and do not iterate against it.
 
+**Segments (ADR-0019).** The corpus is cut into segments and each is gated on its own: ``core``
+(every pair with no ``.tsx`` side) and ``tsx``. A whole-corpus gate let a new, harder segment
+drag the established number down, and lowering that gate would have weakened it for code it
+already measured well. The whole-corpus score is still printed, but it gates nothing.
+
 Usage:
     python benchmarks/run_bench.py [--split train|holdout] [--json reports/bench.json]
 """
@@ -51,6 +56,24 @@ DETECTORS: dict[str, Callable[[], PairDetector]] = {
     "baseline": TokenOverlapDetector,
 }
 DEFAULT_DETECTOR = "ast"
+
+GATE_KEYS = ("min_precision", "min_recall")
+
+
+def _is_tsx_pair(pair: LabeledPair) -> bool:
+    return any(
+        isinstance(side, PointerSource) and side.path.endswith(".tsx")
+        for side in (pair.left, pair.right)
+    )
+
+
+#: How the corpus is cut for gating. The segments must partition it: every pair lands in exactly
+#: one, which ``score_segments`` checks. Each needs a ``[gate.<name>]`` table in gates.toml, and
+#: ``load_gates`` refuses a file that gates a segment not listed here or skips one that is.
+SEGMENTS: dict[str, Callable[[LabeledPair], bool]] = {
+    "core": lambda pair: not _is_tsx_pair(pair),
+    "tsx": _is_tsx_pair,
+}
 
 
 @dataclass(frozen=True)
@@ -140,14 +163,33 @@ def score(
             if recommended == (pair.should_consolidate is Advisability.CONSOLIDATE):
                 advis_correct += 1
 
+    return _scores(
+        detector.name,
+        split.value,
+        pairs=len(pairs),
+        counts=(tp, fp, fn, tn),
+        discarded=discarded,
+        advisability=(advis_correct, advis_total),
+    )
+
+
+def _scores(
+    detector: str,
+    split: str,
+    *,
+    pairs: int,
+    counts: tuple[int, int, int, int],
+    discarded: int,
+    advisability: tuple[int, int],
+) -> Scores:
+    tp, fp, fn, tn = counts
     precision = tp / (tp + fp) if (tp + fp) else 0.0
     recall = tp / (tp + fn) if (tp + fn) else 0.0
     f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
-
     return Scores(
-        detector=detector.name,
-        split=split.value,
-        pairs=len(pairs),
+        detector=detector,
+        split=split,
+        pairs=pairs,
         true_positives=tp,
         false_positives=fp,
         false_negatives=fn,
@@ -156,48 +198,154 @@ def score(
         precision=precision,
         recall=recall,
         f1=f1,
-        advisability_correct=advis_correct,
-        advisability_total=advis_total,
+        advisability_correct=advisability[0],
+        advisability_total=advisability[1],
     )
 
 
-def load_gates() -> dict[str, float]:
-    raw: dict[str, object] = tomllib.loads(GATES_PATH.read_text(encoding="utf-8"))
-    gate_raw: object = raw.get("gate", {})
+def score_segments(
+    detector: PairDetector,
+    pairs: list[LabeledPair],
+    split: Split,
+    errors: list[str] | None = None,
+) -> dict[str, Scores]:
+    """Score each segment separately, judging every pair exactly once."""
+    members: dict[str, list[LabeledPair]] = {name: [] for name in SEGMENTS}
+    for pair in pairs:
+        names = [name for name, belongs in SEGMENTS.items() if belongs(pair)]
+        if len(names) != 1:
+            msg = f"{pair.pair_id} falls in segments {names}; segments must partition the corpus"
+            raise ValueError(msg)
+        members[names[0]].append(pair)
+    return {name: score(detector, members[name], split, errors=errors) for name in SEGMENTS}
+
+
+def combine(parts: list[Scores]) -> Scores:
+    """The whole-corpus score, from per-segment counts rather than by judging pairs again."""
+    first = parts[0]
+    return _scores(
+        first.detector,
+        first.split,
+        pairs=sum(p.pairs for p in parts),
+        counts=(
+            sum(p.true_positives for p in parts),
+            sum(p.false_positives for p in parts),
+            sum(p.false_negatives for p in parts),
+            sum(p.true_negatives for p in parts),
+        ),
+        discarded=sum(p.discarded_uncertain for p in parts),
+        advisability=(
+            sum(p.advisability_correct for p in parts),
+            sum(p.advisability_total for p in parts),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class Gate:
+    min_precision: float
+    min_recall: float
+
+
+@dataclass(frozen=True)
+class GateConfig:
+    corpus_version: str
+    segments: dict[str, Gate]
+
+
+def load_gates(path: Path = GATES_PATH) -> GateConfig:
+    """Read gates.toml, refusing any shape that would leave a segment silently ungated."""
+    raw: dict[str, object] = tomllib.loads(path.read_text(encoding="utf-8"))
+    version = raw.get("corpus_version")
+    if not isinstance(version, str):
+        msg = f"{path.name}: corpus_version must be a string"
+        raise TypeError(msg)
+
+    gate_raw = raw.get("gate")
     if not isinstance(gate_raw, dict):
-        msg = "gates.toml: [gate] must be a table"
+        msg = f"{path.name}: [gate] must be a table of per-segment tables"
         raise TypeError(msg)
     gate = cast("dict[str, object]", gate_raw)
+    if set(gate) != set(SEGMENTS):
+        msg = (
+            f"{path.name}: gated segments {sorted(gate)} must match the harness's "
+            f"segments {sorted(SEGMENTS)} exactly"
+        )
+        raise ValueError(msg)
 
-    typed: dict[str, float] = {}
-    for key, value in gate.items():
-        if not isinstance(value, (int, float)):
-            msg = f"gates.toml: gate '{key}' must be a number, got {type(value).__name__}"
+    segments: dict[str, Gate] = {}
+    for name in SEGMENTS:
+        table_raw = gate[name]
+        if not isinstance(table_raw, dict):
+            msg = f"{path.name}: [gate.{name}] must be a table"
             raise TypeError(msg)
-        typed[str(key)] = float(value)
-    return typed
+        table = cast("dict[str, object]", table_raw)
+        if set(table) != set(GATE_KEYS):
+            msg = f"{path.name}: [gate.{name}] must set exactly {list(GATE_KEYS)}"
+            raise ValueError(msg)
+        values: list[float] = []
+        for key in GATE_KEYS:
+            value = table[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                msg = f"{path.name}: gate.{name}.{key} must be a number"
+                raise TypeError(msg)
+            values.append(float(value))
+        segments[name] = Gate(min_precision=values[0], min_recall=values[1])
+    return GateConfig(corpus_version=version, segments=segments)
 
 
-def render(scores: Scores, gates: dict[str, float], corpus_size: int) -> str:
+def check_gates(by_segment: dict[str, Scores], config: GateConfig) -> list[str]:
+    failures: list[str] = []
+    for name, gate in config.segments.items():
+        scores = by_segment[name]
+        if scores.pairs == 0:
+            failures.append(f"{name}: no pairs in this split, so its gate measures nothing")
+            continue
+        if scores.precision < gate.min_precision:
+            failures.append(
+                f"{name}: precision {scores.precision:.3f} < gate {gate.min_precision:.2f}"
+            )
+        if scores.recall < gate.min_recall:
+            failures.append(f"{name}: recall {scores.recall:.3f} < gate {gate.min_recall:.2f}")
+    return failures
+
+
+def _row(label: str, scores: Scores, gate: Gate | None) -> str:
+    def bound(value: float | None) -> str:
+        return f"(≥ {value:.2f})" if value is not None else "(ungated)"
+
+    precision = f"{scores.precision:.3f} {bound(gate.min_precision if gate else None):<10}"
+    recall = f"{scores.recall:.3f} {bound(gate.min_recall if gate else None):<10}"
+    counts = (
+        f"{scores.true_positives:>3} {scores.false_positives:>3} "
+        f"{scores.false_negatives:>3} {scores.true_negatives:>3}"
+    )
+    return f"  {label:<7} {scores.pairs:>5}   {precision}  {recall}  {scores.f1:.3f}  {counts}"
+
+
+def render(
+    by_segment: dict[str, Scores], overall: Scores, config: GateConfig, corpus_size: int
+) -> str:
     lines = [
         "",
-        f"  detector           {scores.detector}",
-        f"  split              {scores.split}  ({scores.pairs} pairs of {corpus_size} total)",
+        f"  detector   {overall.detector}",
+        f"  split      {overall.split}  ({overall.pairs} pairs of {corpus_size} total)",
+        f"  gates      per segment, set on corpus {config.corpus_version} (ADR-0019)",
         "",
-        f"  precision          {scores.precision:.3f}   (gate ≥ {gates['min_precision']:.2f})",
-        f"  recall             {scores.recall:.3f}   (gate ≥ {gates['min_recall']:.2f})",
-        f"  f1                 {scores.f1:.3f}",
-        "",
-        f"  true positives     {scores.true_positives}",
-        f"  false positives    {scores.false_positives}   ← the ones that cost customers (D6)",
-        f"  false negatives    {scores.false_negatives}",
-        f"  true negatives     {scores.true_negatives}",
-        f"  discarded (uncertain) {scores.discarded_uncertain}",
-        "",
-        f"  D16 advisability   {scores.advisability_accuracy:.3f} "
-        f"({scores.advisability_correct}/{scores.advisability_total}) — reported, not gated",
-        "",
+        "  segment pairs   precision         recall            f1      TP  FP  FN  TN",
     ]
+    lines.extend(_row(name, by_segment[name], config.segments[name]) for name in SEGMENTS)
+    lines.extend(
+        [
+            _row("all", overall, None),
+            "",
+            "  FP is the column that costs customers (D6).",
+            f"  discarded (uncertain)  {overall.discarded_uncertain}",
+            f"  D16 advisability       {overall.advisability_accuracy:.3f} "
+            f"({overall.advisability_correct}/{overall.advisability_total}), reported, not gated",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -241,10 +389,11 @@ def main(argv: list[str] | None = None) -> int:
 
     detector = DETECTORS[args.detector]()
     errors: list[str] = []
-    scores = score(detector, pairs, split, errors=errors)
-    gates = load_gates()
+    by_segment = score_segments(detector, pairs, split, errors=errors)
+    overall = combine(list(by_segment.values()))
+    config = load_gates()
 
-    print(render(scores, gates, corpus_size=len(all_pairs)))
+    print(render(by_segment, overall, config, corpus_size=len(all_pairs)))
 
     if args.show_errors and errors:
         print("  misclassified:")
@@ -255,14 +404,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.json_out:
         out = Path(args.json_out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(asdict(scores), indent=2) + "\n", encoding="utf-8")
+        # The whole-corpus score stays at the top level so older readers of this file still work.
+        report = {
+            **asdict(overall),
+            "corpus_version": config.corpus_version,
+            "segments": {
+                name: {**asdict(by_segment[name]), "gate": asdict(config.segments[name])}
+                for name in SEGMENTS
+            },
+        }
+        out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    failures: list[str] = []
-    if split is Split.TRAIN:
-        if scores.precision < gates["min_precision"]:
-            failures.append(f"precision {scores.precision:.3f} < gate {gates['min_precision']:.2f}")
-        if scores.recall < gates["min_recall"]:
-            failures.append(f"recall {scores.recall:.3f} < gate {gates['min_recall']:.2f}")
+    failures = check_gates(by_segment, config) if split is Split.TRAIN else []
 
     if failures:
         for failure in failures:
