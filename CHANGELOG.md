@@ -152,13 +152,6 @@ done" below before reading any number here as a product claim.
   contains no `.tsx` pair — the benchmark was blind to the bug. Measured on the 48 mined TSX pairs
   proposed as corpus v1.2 (separate change, pending a gate decision): on its 32 train pairs,
   precision 0.111 → 0.154 and recall 0.250 → 0.500. Four positives; one pair of difference.
-- Resolver fixes: **pair benchmark unchanged** (train 0.614 / 0.556; resolution feeds ranking
-  and the traced badge, not detection). Files with every import traced, before → after:
-  flask 35/35 → 23/35, starlette 48/48 → 46/48 (both src-layout, public, shallow clones at
-  `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
-  sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
-  `from . import json`, `from starlette import status` and a generated `_version` module.
-
 - Corpus v1.2, train split (150 pairs): `ast_structural_v1` **0.529 precision / 0.552 recall**
   pooled (0.545 / 0.537 before the TSX grammar fix). Per segment: `core` 0.614 / 0.556 (118 pairs,
   identical to v1.1) and `tsx` **0.154 / 0.500** (32 pairs, 4 positives).
@@ -166,6 +159,12 @@ done" below before reading any number here as a product claim.
   structure. Two `cellOffset` functions with character-identical bodies score 0.44 because one
   type alias in the signature shifts every later identifier index — a recall defect in
   identifier indexing, recorded in ADR-0019 for its own fix.
+- Resolver fixes: **pair benchmark unchanged** (train 0.614 / 0.556; resolution feeds ranking
+  and the traced badge, not detection). Files with every import traced, before → after:
+  flask 35/35 → 23/35, starlette 48/48 → 46/48 (both src-layout, public, shallow clones at
+  `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
+  sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
+  `from . import json`, `from starlette import status` and a generated `_version` module.
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
