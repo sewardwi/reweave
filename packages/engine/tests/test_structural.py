@@ -4,6 +4,7 @@ import pytest
 
 import reweave_engine.structural as structural
 from reweave_engine.detector import LoadedUnit
+from reweave_engine.normalize import IdentifierScheme
 from reweave_engine.structural import AstStructuralDetector
 from reweave_shared import Language, Verdict
 from reweave_shared.findings import CodeUnit, Span
@@ -52,7 +53,7 @@ class TestVerdicts:
 class TestContracts:
     def test_metrics_name_their_methods(self) -> None:
         finding = AstStructuralDetector().judge(load("a", CLAMP_A), load("b", CLAMP_B))
-        assert finding.metrics.structural.method == "normalized_ast_shingle_jaccard_v1"
+        assert finding.metrics.structural.method == "normalized_ast_shingle_jaccard_v2"
         assert finding.metrics.textual.method
         assert finding.metrics.embedding is None
 
@@ -86,10 +87,14 @@ class TestTokenMemo:
         real = structural.normalize_source
 
         def counting(
-            source: str, language: Language, *, tsx: bool = False, indexed: bool = True
+            source: str,
+            language: Language,
+            *,
+            tsx: bool = False,
+            identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
         ) -> list[str]:
             seen.append(source)
-            return real(source, language, tsx=tsx, indexed=indexed)
+            return real(source, language, tsx=tsx, identifiers=identifiers)
 
         monkeypatch.setattr(structural, "normalize_source", counting)
         detector = AstStructuralDetector()
@@ -142,9 +147,13 @@ class TestTsxGrammar:
         real = structural.normalize_source
 
         def recording(
-            source: str, language: Language, *, tsx: bool = False, indexed: bool = True
+            source: str,
+            language: Language,
+            *,
+            tsx: bool = False,
+            identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
         ) -> list[str]:
-            tokens = real(source, language, tsx=tsx, indexed=indexed)
+            tokens = real(source, language, tsx=tsx, identifiers=identifiers)
             grammars[source] = tsx
             assert "ERROR" not in tokens
             return tokens

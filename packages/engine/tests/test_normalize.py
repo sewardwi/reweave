@@ -6,6 +6,7 @@ starts failing, a specific customer-visible mistake has come back.
 
 from reweave_engine.normalize import (
     IDENTIFIER_PLACEHOLDER,
+    IdentifierScheme,
     normalize_source,
     shingles,
     structural_hash,
@@ -16,8 +17,13 @@ PY = Language.PYTHON
 TS = Language.TYPESCRIPT
 
 
-def h(source: str, language: Language = PY, *, indexed: bool = True) -> str:
-    return structural_hash(normalize_source(source, language, indexed=indexed))
+def h(
+    source: str,
+    language: Language = PY,
+    *,
+    identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
+) -> str:
+    return structural_hash(normalize_source(source, language, identifiers=identifiers))
 
 
 class TestRenameInvariance:
@@ -61,7 +67,9 @@ class TestBehaviorSensitivity:
         """The ablation, pinned as a test so the design decision cannot silently regress."""
         asc = "function s(i){ return [...i].sort((a,b)=>a-b); }"
         desc = "function s(i){ return [...i].sort((a,b)=>b-a); }"
-        assert h(asc, TS, indexed=False) == h(desc, TS, indexed=False)
+        assert h(asc, TS, identifiers=IdentifierScheme.FLAT) == h(
+            desc, TS, identifiers=IdentifierScheme.FLAT
+        )
 
     def test_nullish_vs_logical_or(self) -> None:
         assert h("function f(v,d){ return v ?? d; }", TS) != h(
@@ -78,12 +86,39 @@ class TestBehaviorSensitivity:
 
 
 class TestTokenStream:
-    def test_identifiers_are_numbered_by_first_occurrence(self) -> None:
+    def test_identifiers_encode_the_distance_to_their_previous_use(self) -> None:
         tokens = normalize_source("def f(alpha, beta):\n    return alpha", PY)
-        assert f"{IDENTIFIER_PLACEHOLDER}0" in tokens
-        assert f"{IDENTIFIER_PLACEHOLDER}1" in tokens
+        names = [t for t in tokens if t.startswith(IDENTIFIER_PLACEHOLDER)]
+        # f, alpha, beta are first uses; the returned alpha was last seen two names back.
+        assert names == ["ID^0", "ID^0", "ID^0", "ID^2"]
         assert "alpha" not in tokens
-        assert "beta" not in tokens
+
+    def test_v1_numbers_identifiers_by_first_occurrence(self) -> None:
+        tokens = normalize_source(
+            "def f(alpha, beta):\n    return alpha",
+            PY,
+            identifiers=IdentifierScheme.FIRST_OCCURRENCE,
+        )
+        assert [t for t in tokens if t.startswith(IDENTIFIER_PLACEHOLDER)] == [
+            "ID0",
+            "ID1",
+            "ID2",
+            "ID1",
+        ]
+
+    def test_an_extra_early_name_does_not_renumber_the_rest(self) -> None:
+        """The cascade: two `cellOffset` functions with character-identical bodies scored 0.44
+        under v1 because one signature had an extra type alias."""
+        body = "    width = size * scale\n    height = width + margin\n    return width, height\n"
+        plain = "def cell(size, scale, margin):\n" + body
+        extra = "def cell(size: Size, scale, margin):\n" + body
+
+        def overlap(scheme: IdentifierScheme) -> float:
+            a = shingles(normalize_source(plain, PY, identifiers=scheme))
+            b = shingles(normalize_source(extra, PY, identifiers=scheme))
+            return len(a & b) / len(a | b)
+
+        assert overlap(IdentifierScheme.DISTANCE) > overlap(IdentifierScheme.FIRST_OCCURRENCE)
 
     def test_operators_are_preserved_verbatim(self) -> None:
         tokens = normalize_source("def f(a,b):\n    return a <= b", PY)

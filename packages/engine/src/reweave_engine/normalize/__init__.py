@@ -3,8 +3,11 @@
 from reweave_engine.normalize.ast_normalize import (
     IDENTIFIER_PLACEHOLDER,
     LITERAL_PLACEHOLDER,
+    IdentifierScheme,
+    NormalizedUnit,
     normalize_node,
     normalize_source,
+    normalize_unit,
     shingles,
     structural_hash,
 )
@@ -12,8 +15,11 @@ from reweave_engine.normalize.ast_normalize import (
 __all__ = [
     "IDENTIFIER_PLACEHOLDER",
     "LITERAL_PLACEHOLDER",
+    "IdentifierScheme",
+    "NormalizedUnit",
     "normalize_node",
     "normalize_source",
+    "normalize_unit",
     "shingles",
     "structural_hash",
 ]

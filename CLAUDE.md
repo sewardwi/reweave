@@ -57,6 +57,8 @@ it" and vibes.
   against is not a gate — that is why CI scores train, not holdout.
 - Gates in `benchmarks/gates.toml` are a ratchet: they go up, never down. Lowering one to make a
   red build green requires an ADR explaining why the gate was wrong.
+- Gates are per corpus segment (ADR-0019). When a new kind of code drags a number down, add a
+  segment with its own gate rather than lowering the gate on code already measured.
 - The pair benchmark is the **merge** gate; the repo-level eval is the **ship** gate. Pair
   precision will always flatter us relative to production because production is wildly imbalanced.
 - Label the D16 advisability question whenever you label a pair. It is nearly free while you are

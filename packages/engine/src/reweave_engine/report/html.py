@@ -352,6 +352,13 @@ def _incomplete_notes(coverage: Coverage) -> list[str]:
             "with matching fingerprints — usually generated code — which are too large to "
             "compare pair by pair. Matches among them may be missing from this report.</p>"
         )
+    parse_errors = coverage.parse_error_summary()
+    if parse_errors:
+        notes.append(
+            "<p><b>Some functions did not parse cleanly.</b> Read on their own, "
+            f"{_esc(parse_errors)} produced a syntax tree with errors. Their similarity rests on "
+            "a partial tree, so matches among them may be missed or overstated.</p>"
+        )
     return notes
 
 
