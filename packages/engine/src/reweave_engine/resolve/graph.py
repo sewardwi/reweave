@@ -9,11 +9,14 @@ module level in the same file or imported into it by name. That is it.
 * Method and attribute calls (`self.prepare()`, `money.format()`) are **out of scope**, not
   unresolved. The symbols we track are reachable by bare name in our model, so a method call is
   not a hole in the graph — it is a different graph.
-* Namespace imports (`import * as m`, Python's `import a.b`) *can* hide a call to a symbol we
-  track — but only when the specifier points **inside the repository**. `import ssl` cannot hide
-  a caller of our code; `import pkg.money` can. Only the latter is recorded as unresolved.
-  Wildcard imports, star re-exports, dynamic `import()`, path aliases, and specifiers that point
+* Namespace imports (`import * as m`, `require('./m')`, Python's `import a.b` and
+  `from a import b` where `b` is a module) *can* hide a call to a symbol we track — but only when
+  the specifier points **inside the repository**. `import ssl` cannot hide a caller of our code;
+  `import pkg.money` can. Only the latter is recorded as unresolved. Wildcard imports, star
+  re-exports, dynamic `import()`, path aliases, ambiguous module names, and specifiers that point
   nowhere are always recorded.
+* "Inside the repository" for an absolute Python import means under any source root the files
+  imply — the repository root, `src/`, or each package root of a monorepo — not only the top.
 
 The consequence is the load-bearing part: `is_fully_resolved(path)` is `False` for any file
 carrying an unresolved record, and Phase 4 may not rewrite call sites in such a file. We would
@@ -80,6 +83,14 @@ class SymbolGraph:
     def unresolved_for(self, path: str) -> list[Unresolved]:
         return [item for item in self.unresolved if item.path == path]
 
+    def holes_for(self, path: str) -> list[Unresolved]:
+        """The unresolved records in a file that could hide a caller of repo code."""
+        return [
+            item
+            for item in self.unresolved
+            if item.path == path and item.reason is not UnresolvedReason.EXTERNAL_PACKAGE
+        ]
+
     def is_fully_resolved(self, path: str) -> bool:
         """May Phase 4 rewrite call sites in this file?
 
@@ -92,10 +103,7 @@ class SymbolGraph:
         as a hole blocks essentially every file — measured on httpx, treating `import ssl` as a
         hole left 4 of 60 files remediable, which would make the gate useless and Phase 4 inert.
         """
-        return not any(
-            item.path == path and item.reason is not UnresolvedReason.EXTERNAL_PACKAGE
-            for item in self.unresolved
-        )
+        return not self.holes_for(path)
 
     @property
     def unresolved_by_reason(self) -> dict[UnresolvedReason, int]:
@@ -120,6 +128,11 @@ class _Parsed:
     language: Language
     data: bytes
     root: Node
+
+
+def _python_submodule(specifier: str, name: str) -> str:
+    """The module `from <specifier> import <name>` would bind if `name` is a submodule."""
+    return f"{specifier}{name}" if specifier.endswith(".") else f"{specifier}.{name}"
 
 
 def _called_names(root: Node, data: bytes, language: Language) -> list[tuple[str, int]]:
@@ -187,9 +200,23 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
 
         local: dict[str, tuple[str, str]] = {}
         for item in file_imports.imports:
+            submodule = None
+            if language is Language.PYTHON:
+                # `from pkg import money` may bind a module, not a function, and then the calls
+                # are `money.format_money()` — a namespace import in all but syntax.
+                submodule = _python_submodule(item.specifier, item.source_name)
+                if resolve_specifier(submodule, path, known_files, language)[0] is None:
+                    submodule = None
+                else:
+                    graph.unresolved.append(
+                        Unresolved(UnresolvedReason.NAMESPACE_IMPORT, submodule, path, item.line)
+                    )
+
             target, reason = resolve_specifier(item.specifier, path, known_files, language)
             if target is None:
-                if reason is not None:
+                # When the name turned out to be a submodule, `pkg` is a directory without an
+                # `__init__.py`, not a missing or external module, and is already recorded.
+                if reason is not None and submodule is None:
                     graph.unresolved.append(Unresolved(reason, item.specifier, path, item.line))
                 continue
             local[item.local_name] = (target, item.source_name)

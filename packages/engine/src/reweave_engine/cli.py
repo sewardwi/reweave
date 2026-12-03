@@ -152,7 +152,7 @@ def _summary(report: AuditReport, limit: int = 5) -> str:
     for cluster in report.clusters[:limit]:
         # Names the one fact this checks: whether every import in the cluster's files could be
         # followed. Not whether a merge is safe — this build cannot judge that.
-        state = "imports traced" if cluster.safely_remediable else "untraced imports"
+        state = "imports traced" if cluster.imports_traced else "untraced imports"
         churn = "—" if cluster.churn is None else str(cluster.churn)
         loose = "" if cluster.is_fully_connected else "  (partly linked)"
         lines.append(

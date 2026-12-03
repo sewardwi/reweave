@@ -111,6 +111,18 @@ class TestScan:
         assert coverage.units_extracted == 3
         assert coverage.total_possible_pairs == 3
 
+    def test_untraced_reasons_name_holes_not_external_packages(self, tmp_path: Path) -> None:
+        """`import os` cannot hide a caller of repo code, so it never appears as a reason — it
+        used to, whenever the same file had a real hole."""
+        files = {
+            "money.py": "import os\nimport helpers\n" + DUPLICATED,
+            "cash.py": DUPLICATE_TWIN,
+            "helpers.py": UNIQUE,
+        }
+        [cluster] = scan(make_repo(tmp_path, files), use_git=False).clusters
+        assert not cluster.imports_traced
+        assert cluster.untraced_reasons == ["namespace_import"]
+
     def test_scan_is_deterministic(self, tmp_path: Path) -> None:
         root = make_repo(tmp_path, {"money.py": DUPLICATED, "cash.py": DUPLICATE_TWIN})
         first, second = scan(root, use_git=False), scan(root, use_git=False)
