@@ -15,6 +15,7 @@ from corpus_schema import (
     InlineSource,
     LabeledPair,
     PairLabel,
+    PointerSource,
     Split,
     load_corpus,
     resolve_text,
@@ -77,6 +78,21 @@ class TestBalance:
     def test_covers_every_supported_language(self) -> None:
         languages = {p.language for p in CORPUS}
         assert len(languages) >= 2
+
+    def test_covers_react_tsx(self) -> None:
+        """TSX is TypeScript to the schema but a different grammar to the engine. With no `.tsx`
+        pair the benchmark could not see every `.tsx` function being parsed as errors (ADR-0019)."""
+        tsx = [
+            p
+            for p in CORPUS
+            if any(
+                isinstance(side, PointerSource) and side.path.endswith(".tsx")
+                for side in (p.left, p.right)
+            )
+        ]
+        assert len(tsx) >= 40
+        assert {p.split for p in tsx} == {Split.TRAIN, Split.HOLDOUT}
+        assert any(p.label is PairLabel.DUPLICATE for p in tsx)
 
 
 class TestSources:
