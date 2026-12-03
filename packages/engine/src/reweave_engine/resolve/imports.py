@@ -61,6 +61,30 @@ class UnresolvedReason(StrEnum):
     MISSING_TARGET = "missing_target"
     """A relative specifier that points at no file we can find."""
 
+    ASSET_IMPORT = "asset_import"
+    """`import styles from './x.module.css'`, a font, an image, a JSON file. Recorded for the
+    counts, but **not** a hole: a non-code file cannot define or call a function. Without this,
+    every CSS-module import read as a missing file and blocked remediation for nothing."""
+
+
+#: Reasons that are recorded but cannot hide a caller of a symbol we track.
+NOT_A_HOLE: Final[frozenset[UnresolvedReason]] = frozenset(
+    {UnresolvedReason.EXTERNAL_PACKAGE, UnresolvedReason.ASSET_IMPORT}
+)
+
+#: Non-code files a bundler lets JS import. Deliberately narrow: formats that can carry code a
+#: bundler compiles (`.vue`, `.svelte`, `.mdx`, `.md`, `.html`) are left out, so they still
+#: decline as missing rather than being waved through.
+_ASSET_EXTENSIONS: Final[frozenset[str]] = frozenset(
+    {
+        ".css", ".scss", ".sass", ".less", ".styl",
+        ".json", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".bmp",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+        ".mp3", ".mp4", ".wav", ".webm", ".ogg",
+        ".txt", ".wasm",
+    }
+)  # fmt: skip
+
 
 @dataclass(frozen=True, slots=True)
 class ImportedName:
@@ -70,7 +94,8 @@ class ImportedName:
     """The name as used in this file (after `as` aliasing)."""
 
     source_name: str
-    """The name as exported by the target module. Equal to ``local_name`` when not aliased."""
+    """The name as exported by the target module. Equal to ``local_name`` when not aliased, and
+    ``"default"`` for a JS/TS default import (`import money from './money'`)."""
 
     specifier: str
     """The raw module specifier, e.g. ``./money`` or ``httpx._client``."""
@@ -102,10 +127,40 @@ class NamespaceImport:
 
 
 @dataclass(frozen=True, slots=True)
+class ModuleExports:
+    """The JS/TS exports whose public name differs from the local name that defines them.
+
+    An importer asks a module for a public name, and the call graph stores definitions under
+    local names. Most exports have the same name on both sides and need no record here. These
+    are the ones that don't, and following them is what lets `import Button from './Button'`
+    reach `function Button`, rather than guessing from what the importer chose to call it.
+    """
+
+    default_local: str | None = None
+    """What `export default` names: `export default function Foo`, `export default Foo`, or
+    `export { Foo as default }`. None when the default is an expression with no name, such as
+    `export default memo(Foo)`; no tracked definition is reachable as that default."""
+
+    aliases: dict[str, str] = field(default_factory=dict[str, str])
+    """Public name → local name, from `export { local as public }`."""
+
+    namespaces: dict[str, str] = field(default_factory=dict[str, str])
+    """Public name → specifier, from `export * as ns from './x'`. Importing `ns` binds a whole
+    module, so it is a namespace import for whoever imports it."""
+
+    def local_name(self, public: str) -> str:
+        if public == "default" and self.default_local is not None:
+            return self.default_local
+        return self.aliases.get(public, public)
+
+
+@dataclass(frozen=True, slots=True)
 class FileImports:
     imports: list[ImportedName]
     unresolved: list[Unresolved]
     namespace_imports: list[NamespaceImport] = field(default_factory=list[NamespaceImport])
+    exports: ModuleExports | None = None
+    """Set for JS/TS only. Python has no export syntax; a module's names are its bindings."""
 
 
 #: Extensions tried, in order, when resolving a relative TS/JS specifier. Mirrors the resolution
@@ -143,10 +198,56 @@ def _strip_quotes(raw: str) -> str:
     return raw
 
 
+def _declared_name(node: Node, source: bytes) -> str | None:
+    name = node.child_by_field_name("name")
+    return _text(name, source) if name is not None else None
+
+
+def _js_local_exports(node: Node, source: bytes, exports: _ExportsBuilder) -> None:
+    """Record what an `export` statement without a `from` clause makes public under which name."""
+    if any(child.type == "default" for child in node.children):
+        declaration = node.child_by_field_name("declaration")
+        value = node.child_by_field_name("value")
+        if declaration is not None:
+            exports.default_local = _declared_name(declaration, source)
+        elif value is not None and value.type == "identifier":
+            exports.default_local = _text(value, source)
+        else:
+            exports.default_local = None
+        return
+    for clause in node.children:
+        if clause.type != "export_clause":
+            continue
+        for specifier in clause.children:
+            if specifier.type != "export_specifier":
+                continue
+            name_node = specifier.child_by_field_name("name")
+            alias_node = specifier.child_by_field_name("alias")
+            if name_node is None:
+                continue
+            local = _text(name_node, source)
+            public = _text(alias_node, source) if alias_node is not None else local
+            if public == "default":
+                exports.default_local = local
+            elif public != local:
+                exports.aliases[public] = local
+
+
+@dataclass
+class _ExportsBuilder:
+    default_local: str | None = None
+    aliases: dict[str, str] = field(default_factory=dict[str, str])
+    namespaces: dict[str, str] = field(default_factory=dict[str, str])
+
+    def build(self) -> ModuleExports:
+        return ModuleExports(self.default_local, self.aliases, self.namespaces)
+
+
 def _js_imports(root: Node, source: bytes, path: str) -> FileImports:
     imports: list[ImportedName] = []
     unresolved: list[Unresolved] = []
     namespaces: list[NamespaceImport] = []
+    exports = _ExportsBuilder()
 
     for node in _walk(root):
         line = node.start_point[0] + 1
@@ -181,6 +282,8 @@ def _js_imports(root: Node, source: bytes, path: str) -> FileImports:
 
         source_node = node.child_by_field_name("source")
         if source_node is None:
+            if node.type == "export_statement":
+                _js_local_exports(node, source, exports)
             continue
         specifier = _strip_quotes(_text(source_node, source))
 
@@ -189,15 +292,26 @@ def _js_imports(root: Node, source: bytes, path: str) -> FileImports:
             unresolved.append(Unresolved(UnresolvedReason.STAR_REEXPORT, specifier, path, line))
             continue
 
-        clause_found = False
         for child in _walk(node):
-            if child.type == "namespace_import":
+            if child.type == "import_clause":
+                # The default import is the clause's bare identifier, beside any `{ named }` or
+                # `* as ns` part: `import money, { round } from './money'`.
+                for part in child.children:
+                    if part.type == "identifier":
+                        imports.append(
+                            ImportedName(_text(part, source), "default", specifier, line)
+                        )
+            elif child.type == "namespace_import":
                 # `import * as ns from 'x'` — usage is `ns.foo`, which we do not track. Whether
                 # that hides one of our symbols depends on where 'x' points; the graph decides.
-                clause_found = True
                 namespaces.append(NamespaceImport(specifier, line))
+            elif child.type == "namespace_export":
+                # `export * as ns from 'x'` binds nothing here, but whoever imports `ns` gets a
+                # whole module. The graph decides what that means for them.
+                alias = next((c for c in child.children if c.type == "identifier"), None)
+                if alias is not None:
+                    exports.namespaces[_text(alias, source)] = specifier
             elif child.type == "import_specifier" or child.type == "export_specifier":
-                clause_found = True
                 name_node = child.child_by_field_name("name")
                 alias_node = child.child_by_field_name("alias")
                 if name_node is None:
@@ -206,15 +320,7 @@ def _js_imports(root: Node, source: bytes, path: str) -> FileImports:
                 local_name = _text(alias_node, source) if alias_node else source_name
                 imports.append(ImportedName(local_name, source_name, specifier, line))
 
-        if not clause_found and node.type == "import_statement":
-            # Default import: `import money from './money'`. The exported name is the module's
-            # default, so the local name is all we have to match on.
-            for child in node.children:
-                if child.type == "identifier":
-                    name = _text(child, source)
-                    imports.append(ImportedName(name, "default", specifier, line))
-
-    return FileImports(imports, unresolved, namespaces)
+    return FileImports(imports, unresolved, namespaces, exports.build())
 
 
 def _python_imports(root: Node, source: bytes, path: str) -> FileImports:
@@ -311,6 +417,10 @@ def _candidates_js(base: PurePosixPath) -> list[str]:
 def _resolve_js(
     specifier: str, importing_path: str, known_files: frozenset[str]
 ) -> tuple[str | None, UnresolvedReason | None]:
+    # Bundler queries (`./logo.svg?react`, `./x.css?inline`) do not change what the file is.
+    bare_path = specifier.split("?", 1)[0].split("#", 1)[0]
+    if PurePosixPath(bare_path).suffix.lower() in _ASSET_EXTENSIONS:
+        return None, UnresolvedReason.ASSET_IMPORT
     if not specifier.startswith("."):
         # Bare specifier. Could be an npm package or a tsconfig `paths` alias — telling them
         # apart requires build config we do not parse, so we decline rather than guess.

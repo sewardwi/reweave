@@ -69,6 +69,10 @@ done" below before reading any number here as a product claim.
   shown whenever the same file also had a real hole.
 - New `UnresolvedReason.AMBIGUOUS_MODULE`: an absolute Python module name that matches files
   under two source roots (two services each with a top-level `app`). Followed neither way.
+- `SymbolGraph` lookups (`call_sites`, `unresolved_for`, `holes_for`, `is_fully_resolved`) go
+  through an index built once, instead of scanning every reference or unresolved record per
+  query. On main, report assembly asked `is_fully_resolved` 81,883 times over ~18,000 records on
+  superset's Python backend: 70 of the scan's 112 seconds.
 - All git calls go through `reweave_engine.git.run_git`, which disables `core.fsmonitor` (a repo's
   local config must not make us run a command), prints paths unquoted, and clears the
   repository-locating variables git exports into hooks.
@@ -107,6 +111,17 @@ done" below before reading any number here as a product claim.
   report's coverage figures.
 - Circular import between `report.html` and `scan` (snippet reading moved to
   `report.snippets`); import order is now covered by tests.
+- **JS/TS default imports were never recorded.** `import Button from './Button'` produced no
+  binding, so calls through it vanished while the file still read as fully resolved — a caller
+  Phase 4 could neither see nor know it was missing. When one *was* looked up, the importer's
+  local name was matched against the target module, which could bind a different function that
+  happened to share the name. A default now resolves through the module's `export default`.
+  Every import is followed to the definition behind it: through `export { a as b }`, barrel
+  re-exports (`export { default as Button } from './Button'`), and a Python package's own
+  imports in `__init__.py`. An import whose chain passes through `export *`, a wildcard, a path
+  alias or a missing module marks **the importer** unresolved, not only the barrel.
+- Asset imports (`import styles from './x.module.css'`, fonts, images, JSON) read as missing
+  files. They are now `asset_import`, counted but not a hole: a stylesheet cannot call a function.
 - Repo-eval provenance: the ship-gate record described the scanned repository as "a private
   repository belonging to a design partner." It is `bb-neural-decoder`, it is public, and it
   belongs to the author. Corrected across manifests, directory names, the corpus filename,
@@ -147,6 +162,35 @@ done" below before reading any number here as a product claim.
   `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
   sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
   `from . import json`, `from starlette import status` and a generated `_version` module.
+- Default-import and re-export resolution: **pair benchmark unchanged** (train 0.614 / 0.556).
+  Same clones as above plus excalidraw `548eff0` and superset `d30affc`. Resolved call sites:
+  excalidraw 5629 → 5655, superset `superset-frontend/src` 3143 → 3240, flask 64 → 90,
+  starlette 114 → 114. Files fully resolved: excalidraw 164 → 128, superset 247 → 242, flask
+  23 → 23, starlette 46 → 45. Every newly unresolved JS file is unresolved only by `path_alias`,
+  a default import from a bare package name (`import clsx from "clsx"`) that the existing rule
+  cannot tell from a tsconfig alias. The starlette file imports `__version__` through a
+  generated `_version` module. Clusters are unchanged; excalidraw cluster call sites 527 → 530.
+
+- **Scale, stage 1:** first scans above 191 files. Apache Superset at `d30affc` (public, shallow
+  clone), MacBook Pro M1 Pro (10 cores, 32 GB), `reweave-audit scan <tree> --json out.json
+  --quiet`, wall time from `/usr/bin/time -l`, tests excluded (the default); lines are newlines
+  in the scanned files:
+
+  | Tree | Files | Lines | main | after | Peak RSS | Complete? |
+  |---|---|---|---|---|---|---|
+  | `superset-frontend/src` | 1,391 | 268k | 31 s | 26 s | 515 MB | yes |
+  | `superset-frontend` | 2,829 | 482k | 48 s | 42 s | 851 MB | yes |
+  | `superset` (Python) | 1,715 | 430k | 112 s | 41 s | 852 MB | budget hit; 3 oversized buckets |
+  | whole repository | 4,711 | 956k | 137 s | 83 s | 1.7 GB | budget hit; 4 oversized buckets |
+
+  "after" includes the resolver change, whose rewrite of the untraced-reasons loop removed most of
+  the Python backend's quadratic cost on its own (41.4 s); the lookup index adds 0.7 s there and
+  removes the remaining per-query scans that grow with repository size. Output with and without
+  the index is identical; a re-run of the same scan is byte-identical apart from its timestamp.
+  Lifting the 50,000-pair budget (judging all 146,793 / 180,491 candidates) costs 9 s / 15 s and
+  yields **identical cluster sets**: the strongest-first budget lost nothing here. The oversized
+  buckets (939 / 1,179 functions skipped) are a real coverage gap the budget does not touch.
+  MinHash signatures are now the largest stage (27 s of the Python backend's 41 s), pure Python.
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
@@ -155,7 +199,8 @@ done" below before reading any number here as a product claim.
 - Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision is 0.614.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
-- 300k-LOC scan in ≤ 10 min: never measured above 191 files.
+- 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will
+  spend most of the budget, do not run yet.
 - Per-scan LLM cost measured and logged: not measurable while no model call is ever made.
 - Three pairs from the walkthrough landed in the holdout — 3 of its 21 negatives — from the
   same run whose adjudications wrote the new rules. Whether that compromises the split is an
