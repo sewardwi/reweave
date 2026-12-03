@@ -8,6 +8,7 @@ protecting against is a confident wrong answer, not an incomplete one.
 from __future__ import annotations
 
 from reweave_engine.resolve import (
+    Unresolved,
     UnresolvedReason,
     build_symbol_graph,
     extract_imports,
@@ -364,6 +365,38 @@ class TestNeverGuess:
         second = build_symbol_graph(TS_FILES)
         assert first.references == second.references
         assert first.unresolved == second.unresolved
+
+
+class TestLookupIndex:
+    """Lookups go through an index built once; it must never answer from a stale graph."""
+
+    def test_index_matches_a_linear_scan(self) -> None:
+        files = dict(PY_FILES)
+        files["pkg/star.py"] = (
+            "from .money import *\n\ndef render(x):\n    return format_money(x)\n"
+        )
+        graph = build_symbol_graph(files)
+        for path in files:
+            assert graph.unresolved_for(path) == [u for u in graph.unresolved if u.path == path]
+        expected = [
+            r
+            for r in graph.references
+            if r.target_path == "pkg/money.py" and r.name == "format_money"
+        ]
+        assert graph.call_sites("pkg/money.py", "format_money") == expected
+
+    def test_records_added_after_a_query_are_seen(self) -> None:
+        graph = build_symbol_graph(TS_FILES)
+        assert graph.is_fully_resolved("src/cart.ts")
+        graph.unresolved.append(
+            Unresolved(UnresolvedReason.DYNAMIC_IMPORT, "import", "src/cart.ts", 3)
+        )
+        assert not graph.is_fully_resolved("src/cart.ts")
+
+    def test_returned_lists_do_not_alias_the_index(self) -> None:
+        graph = build_symbol_graph(TS_FILES)
+        graph.call_sites("src/money.ts", "formatMoney").clear()
+        assert graph.call_site_count("src/money.ts", "formatMoney") == 2
 
 
 # A function body long enough to be extracted as a unit (the default minimum is a few lines).
