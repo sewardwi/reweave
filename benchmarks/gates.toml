@@ -29,6 +29,16 @@
 # not being raised to track v1.1 yet, because ratcheting a gate is a product decision and this
 # commit is a record correction. Raise them when that decision is made.
 #
+# Corpus v1.2 (210 pairs; v1.1 plus 48 mined from React/TSX code) is PROPOSED in ADR-0019 and
+# breaks the precision gate below for the unchanged detector as well as the TSX-fixed one. v1.2
+# train split (150 pairs):
+#
+#   ast_structural_v1, before the TSX grammar fix   precision 0.545  recall 0.537
+#   ast_structural_v1, after                        precision 0.529  recall 0.552
+#
+# The values below are NOT recalibrated: lowering a gate needs owner approval, and ADR-0019 is
+# the request. corpus_version stays "v1.1" because that is what these values were set against.
+#
 # The quality bar is Phase 1's exit criteria: precision >= 0.90 at recall >= 0.50 on the holdout.
 # Stage 1 alone cannot reach it and is not expected to — a threshold sweep tops out around 0.76
 # precision at 0.38 recall. Precision is stage 3's job. Expect these gates to move again, and

@@ -40,6 +40,12 @@ done" below before reading any number here as a product claim.
   lexical baseline as the default detector.
 - Corpus grown from 151 to **162 pairs** (118 train / 44 holdout); all seven exclusion rules
   now exercised.
+- **Corpus v1.2 proposed: 162 → 210 pairs**, adding 48 mined from React/TSX code (excalidraw,
+  MIT; apache/superset, Apache-2.0) — the first `.tsx` pairs in the corpus. Labels drafted by
+  Claude and pending owner confirmation; splits assigned by hashing pair ids before any detector
+  was run on them. It breaks the 0.57 precision gate, so the gate change is proposed in ADR-0019
+  rather than made. `mine_candidates.py` now extracts with the engine's tree-sitter extractor
+  (spans are exactly what the scanner produces) and takes `--ext` and `--within`.
 - The CLI's documented example writes its report outside the scanned tree, and `audit.json` /
   `audit.html` are gitignored. A report embeds verbatim excerpts of whatever was scanned.
 - **Report wording now claims only what stage 1 checked** *(user-visible copy — flagged for
@@ -118,6 +124,13 @@ done" below before reading any number here as a product claim.
   contains no `.tsx` pair — the benchmark was blind to the bug. Measured on the 48 mined TSX pairs
   proposed as corpus v1.2 (separate change, pending a gate decision): on its 32 train pairs,
   precision 0.111 → 0.154 and recall 0.250 → 0.500. Four positives; one pair of difference.
+
+- Corpus v1.2, train split (150 pairs): `ast_structural_v1` **0.529 precision / 0.552 recall**
+  (0.545 / 0.537 before the TSX grammar fix); on its 32 TSX pairs alone, **0.154 / 0.500**.
+  Stage 1 is near 0.15 precision on React look-alikes: JSX scaffolding dominates normalized
+  structure. Two `cellOffset` functions with character-identical bodies score 0.44 because one
+  type alias in the signature shifts every later identifier index — a recall defect in
+  identifier indexing, recorded in ADR-0019 for its own fix.
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
