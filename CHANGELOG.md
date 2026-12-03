@@ -82,6 +82,14 @@ done" below before reading any number here as a product claim.
   file, so an in-repo module was filed as an external package. The file then read as fully
   traced while every `m.fn()` call into the repo went uncounted. The module name is now taken
   from the import's `name` field and correctly recorded as a namespace-import hole.
+- `.tsx` functions were fingerprinted and compared with the plain TypeScript grammar, which reads
+  JSX as a run of parse errors. Extraction and the call graph already used the TSX grammar; the
+  three places that normalize code did not. 44% of the functions in superset's frontend (1,613 of
+  3,663) and 40% of excalidraw's (437 of 1,095) were being compared as error-laden parses; with
+  the TSX grammar 50 and 81 remain, all object-literal methods that do not parse standalone. The
+  grammar now follows the file extension everywhere (`parsing.is_tsx_path`), the structural
+  detector's memo is keyed by grammar, and the pair benchmark passes a pointer's file extension
+  through so a `.tsx` corpus pair reaches the same grammar.
 - Absolute Python imports resolved only from the repository root, so in a src-layout or
   monorepo project every in-repo import was filed as a third-party package. An external package
   is not a hole, so those files read as fully traced while none of their calls into the
@@ -129,6 +137,10 @@ done" below before reading any number here as a product claim.
   8.9 s → 0.6 s, though most of that is no longer scanning 131 gitignored files. On an identical
   file set (`benchmarks/.cache`, 131 files) a scan went 3.9 s → 3.3 s.
 
+- TSX grammar fix: **pair benchmark unchanged** on corpus v1.1 (train 0.614 / 0.556), which
+  contains no `.tsx` pair — the benchmark was blind to the bug. Measured on the 48 mined TSX pairs
+  proposed as corpus v1.2 (separate change, pending a gate decision): on its 32 train pairs,
+  precision 0.111 → 0.154 and recall 0.250 → 0.500. Four positives; one pair of difference.
 - Resolver fixes: **pair benchmark unchanged** (train 0.614 / 0.556; resolution feeds ranking
   and the traced badge, not detection). Files with every import traced, before → after:
   flask 35/35 → 23/35, starlette 48/48 → 46/48 (both src-layout, public, shallow clones at

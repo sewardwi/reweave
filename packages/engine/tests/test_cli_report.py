@@ -330,3 +330,41 @@ class TestIncompleteScans:
     ) -> None:
         main(["scan", str(self.generated_family(tmp_path)), "--no-git"])
         assert "too large to compare" in capsys.readouterr().out
+
+
+class TestTsxScan:
+    BADGE = """export function Badge({ count }: { count: number }) {
+  const label = count > 99 ? "99+" : String(count);
+  return (
+    <span className="badge" title={label}>
+      {count > 0 && <strong>{label}</strong>}
+    </span>
+  );
+}
+"""
+
+    def test_scan_fingerprints_and_inspects_tsx_with_the_tsx_grammar(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import reweave_engine.scan as scan_module
+
+        normalized: list[bool] = []
+        inspected: list[bool] = []
+        real_normalize = scan_module.normalize_source
+        real_dispatch = scan_module.dispatches_through_self
+
+        def normalize(source: str, language: object, *, tsx: bool = False, **kw: bool) -> list[str]:
+            normalized.append(tsx)
+            return real_normalize(source, language, tsx=tsx, **kw)  # type: ignore[arg-type]
+
+        def dispatch(source: str, language: object, *, tsx: bool = False) -> bool:
+            inspected.append(tsx)
+            return real_dispatch(source, language, tsx=tsx)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(scan_module, "normalize_source", normalize)
+        monkeypatch.setattr(scan_module, "dispatches_through_self", dispatch)
+        twin = self.BADGE.replace("Badge", "Pill").replace("label", "text")
+        root = make_repo(tmp_path, {"Badge.tsx": self.BADGE, "Pill.tsx": twin})
+        assert scan(root, use_git=False).clusters
+        assert normalized == [True, True]
+        assert inspected and all(inspected)

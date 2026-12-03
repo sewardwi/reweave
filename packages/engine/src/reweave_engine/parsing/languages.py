@@ -41,7 +41,14 @@ def language_for_path(path: str | Path) -> Language | None:
     return EXTENSIONS.get(suffix)
 
 
-def _is_tsx(path: str | Path) -> bool:
+def is_tsx_path(path: str | Path) -> bool:
+    """Whether a file needs the TSX grammar.
+
+    Not a separate `Language`: TSX is TypeScript plus JSX, and everything downstream of parsing
+    treats it as TypeScript. But the grammar must follow the extension at **every** parse —
+    plain TypeScript reads `<Button />` as a broken type assertion, and the TSX grammar reads
+    `<T>value` as an unclosed element.
+    """
     return Path(path).suffix.lower() == ".tsx"
 
 
@@ -68,4 +75,4 @@ def parser_for_path(path: str | Path) -> tuple[Language, Parser] | None:
     language = language_for_path(path)
     if language is None:
         return None
-    return language, get_parser(language, tsx=_is_tsx(path))
+    return language, get_parser(language, tsx=is_tsx_path(path))

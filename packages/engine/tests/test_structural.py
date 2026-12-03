@@ -106,3 +106,57 @@ class TestTokenMemo:
         first, second = load("same", CLAMP_A), load("same", UNRELATED)
         assert first.unit.content_hash == second.unit.content_hash
         assert detector.judge(first, second).verdict is Verdict.NOT_DUPLICATE
+
+
+BADGE_TSX = """export function Badge({ count }: { count: number }) {
+  const label = count > 99 ? "99+" : String(count);
+  return (
+    <span className="badge" title={label}>
+      {count > 0 && <strong>{label}</strong>}
+    </span>
+  );
+}"""
+
+
+def load_at(path: str, text: str) -> LoadedUnit:
+    return LoadedUnit(
+        unit=CodeUnit(
+            path=path,
+            span=Span(start_line=1, end_line=max(1, text.count("\n"))),
+            language=Language.TYPESCRIPT,
+            name=path,
+            content_hash=f"sha256:{path}",
+        ),
+        text=text,
+    )
+
+
+class TestTsxGrammar:
+    """The plain TypeScript grammar reads JSX as a run of parse errors. Every `.tsx` unit was
+    normalized that way until the grammar followed the file extension."""
+
+    def test_tsx_units_are_normalized_with_the_tsx_grammar(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        grammars: dict[str, bool] = {}
+        real = structural.normalize_source
+
+        def recording(
+            source: str, language: Language, *, tsx: bool = False, indexed: bool = True
+        ) -> list[str]:
+            tokens = real(source, language, tsx=tsx, indexed=indexed)
+            grammars[source] = tsx
+            assert "ERROR" not in tokens
+            return tokens
+
+        monkeypatch.setattr(structural, "normalize_source", recording)
+        plain = "export function f(x: unknown) {\n  const n = <number>x;\n  return n + 1;\n}"
+        AstStructuralDetector().judge(
+            load_at("src/Badge.tsx", BADGE_TSX), load_at("src/f.ts", plain)
+        )
+        assert grammars == {BADGE_TSX: True, plain: False}
+
+    def test_memo_separates_grammars_for_identical_text(self) -> None:
+        detector = AstStructuralDetector()
+        detector.judge(load_at("a.tsx", BADGE_TSX), load_at("b.ts", BADGE_TSX))
+        assert len(detector._token_memo) == 2  # pyright: ignore[reportPrivateUsage]

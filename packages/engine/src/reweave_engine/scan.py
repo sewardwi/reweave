@@ -31,6 +31,7 @@ from reweave_engine.parsing import (
     DEFAULT_MIN_LINES,
     ExtractedUnit,
     extract_units,
+    is_tsx_path,
     language_for_path,
 )
 from reweave_engine.paths import is_test_path
@@ -175,7 +176,13 @@ def detect_duplicates(
     """
     active = detector or AstStructuralDetector()
     signatures = [
-        signature(shingles(normalize_source(unit.text, unit.unit.language), 4)) for unit in units
+        signature(
+            shingles(
+                normalize_source(unit.text, unit.unit.language, tsx=is_tsx_path(unit.unit.path)),
+                4,
+            )
+        )
+        for unit in units
     ]
     candidates = generate_candidates(signatures, budget=budget)
 
@@ -230,7 +237,9 @@ def scan(
     clusters: list[ClusterReport] = []
     for item in ranked:
         dispatches = any(
-            dispatches_through_self(found.text, found.unit.language)
+            dispatches_through_self(
+                found.text, found.unit.language, tsx=is_tsx_path(found.unit.path)
+            )
             for unit in item.cluster.units
             if (found := by_key.get((unit.path, unit.span.start_line))) is not None
         )
