@@ -116,7 +116,7 @@ class TestBlastRadius:
         radius = measure_blast_radius(cluster, None, {"a.py": 3, "b.py": 4})
         assert radius.churn == 7
 
-    def test_unresolved_member_blocks_safe_remediation(self) -> None:
+    def test_unresolved_member_means_imports_not_traced(self) -> None:
         files = dict(self.FILES)
         files["pkg/dyn.py"] = (
             "import pkg.money\n\ndef rc(v):\n    z = 1\n    return pkg.money.fmt(v)\n"
@@ -125,12 +125,12 @@ class TestBlastRadius:
         cluster = build_clusters([dup(unit("pkg/dyn.py", "rc"), unit("pkg/a.py", "ra"))])[0]
         radius = measure_blast_radius(cluster, graph)
         assert radius.unresolved_paths == 1
-        assert not radius.is_safely_remediable
+        assert not radius.imports_traced
 
-    def test_clean_cluster_is_safely_remediable(self) -> None:
+    def test_clean_cluster_has_imports_traced(self) -> None:
         graph = build_symbol_graph(self.FILES)
         cluster = build_clusters([dup(unit("pkg/a.py", "ra"), unit("pkg/b.py", "rb"))])[0]
-        assert measure_blast_radius(cluster, graph).is_safely_remediable
+        assert measure_blast_radius(cluster, graph).imports_traced
 
     def test_score_names_its_formula(self) -> None:
         radius = measure_blast_radius(

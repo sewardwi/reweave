@@ -17,7 +17,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-SCHEMA_VERSION = "reweave.audit/v1"
+SCHEMA_VERSION = "reweave.audit/v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,8 +61,12 @@ class ClusterReport:
     churn: int | None
     score: float
     score_method: str
-    safely_remediable: bool
-    blocked_reasons: list[str]
+    imports_traced: bool
+    """Every import in the cluster's own files could be followed. Says nothing about callers
+    in other files, and nothing about whether a merge is safe."""
+    untraced_reasons: list[str]
+    """Why not, as `UnresolvedReason` values. External packages never appear: they cannot
+    hide a caller of repo code."""
     edge_density: float
     weakest_edge: float
     dispatches_through_self: bool

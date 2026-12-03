@@ -226,9 +226,9 @@ def _plural(count: int, singular: str, plural: str | None = None) -> str:
 
 
 def _badge(cluster: ClusterReport) -> str:
-    if cluster.safely_remediable:
+    if cluster.imports_traced:
         return '<span class="badge neutral"><span class="dot"></span>Imports traced</span>'
-    reasons = ", ".join(reason.replace("_", " ") for reason in cluster.blocked_reasons)
+    reasons = ", ".join(reason.replace("_", " ") for reason in cluster.untraced_reasons)
     detail = f" — {_esc(reasons)}" if reasons else ""
     return f'<span class="badge blocked"><span class="dot"></span>Untraced imports{detail}</span>'
 
@@ -319,7 +319,7 @@ def _table(report: AuditReport) -> str:
         f'<td class="num">{cluster.call_sites:,}</td>'
         f'<td class="num">{"—" if cluster.churn is None else cluster.churn}</td>'
         f'<td class="num">{cluster.score:,.1f}</td>'
-        f"<td>{'Traced' if cluster.safely_remediable else 'Untraced'}</td>"
+        f"<td>{'Traced' if cluster.imports_traced else 'Untraced'}</td>"
         "</tr>"
         for cluster in report.clusters
     ]
