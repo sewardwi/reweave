@@ -17,7 +17,12 @@ from typing import Final
 
 from reweave_engine.baseline import textual_overlap
 from reweave_engine.detector import LoadedUnit
-from reweave_engine.normalize import normalize_source, shingles, structural_hash
+from reweave_engine.normalize import (
+    IdentifierScheme,
+    normalize_source,
+    shingles,
+    structural_hash,
+)
 from reweave_engine.parsing import is_tsx_path
 from reweave_shared import (
     ConsolidationAdvice,
@@ -47,6 +52,20 @@ DEFAULT_UNCERTAIN_BAND: Final = 0.10
 DEFAULT_SHINGLE_WIDTH: Final = 4
 
 
+#: The name and method string change whenever the token stream does, so a stored or displayed
+#: score always says which computation produced it (D17).
+_DETECTOR_NAMES: Final = {
+    IdentifierScheme.DISTANCE: "ast_structural_v2",
+    IdentifierScheme.FIRST_OCCURRENCE: "ast_structural_v1",
+    IdentifierScheme.FLAT: "ast_structural_v1_flat",
+}
+_METHODS: Final = {
+    IdentifierScheme.DISTANCE: "normalized_ast_shingle_jaccard_v2",
+    IdentifierScheme.FIRST_OCCURRENCE: "normalized_ast_shingle_jaccard_v1",
+    IdentifierScheme.FLAT: "normalized_ast_shingle_jaccard_v1",
+}
+
+
 def _jaccard(left: set[str], right: set[str]) -> float:
     if not left and not right:
         return 1.0
@@ -72,18 +91,17 @@ class AstStructuralDetector:
         uncertain_band: float = DEFAULT_UNCERTAIN_BAND,
         shingle_width: int = DEFAULT_SHINGLE_WIDTH,
         *,
-        indexed_identifiers: bool = True,
+        identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
     ) -> None:
         self._duplicate_threshold = duplicate_threshold
         self._uncertain_band = uncertain_band
         self._shingle_width = shingle_width
-        self._indexed = indexed_identifiers
+        self._identifiers = identifiers
         self._token_memo: dict[tuple[Language, bool, str], list[str]] = {}
 
     @property
     def name(self) -> str:
-        suffix = "" if self._indexed else "_flat"
-        return f"ast_structural_v1{suffix}"
+        return _DETECTOR_NAMES[self._identifiers]
 
     def _tokens(self, unit: LoadedUnit) -> list[str]:
         # Keyed on the text itself, not `content_hash`: the hash is whatever the caller put in
@@ -94,7 +112,9 @@ class AstStructuralDetector:
         key = (unit.unit.language, tsx, unit.text)
         tokens = self._token_memo.get(key)
         if tokens is None:
-            tokens = normalize_source(unit.text, unit.unit.language, tsx=tsx, indexed=self._indexed)
+            tokens = normalize_source(
+                unit.text, unit.unit.language, tsx=tsx, identifiers=self._identifiers
+            )
             self._token_memo[key] = tokens
         return tokens
 
@@ -112,7 +132,7 @@ class AstStructuralDetector:
             )
 
         metrics = PairMetrics(
-            structural=Measurement(value=similarity, method="normalized_ast_shingle_jaccard_v1"),
+            structural=Measurement(value=similarity, method=_METHODS[self._identifiers]),
             textual=textual_overlap(left.text, right.text),
         )
 

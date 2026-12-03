@@ -163,6 +163,14 @@ done" below before reading any number here as a product claim.
   structure. Two `cellOffset` functions with character-identical bodies score 0.44 because one
   type alias in the signature shifts every later identifier index — a recall defect in
   identifier indexing, recorded in ADR-0019 for its own fix.
+- Identifier distance encoding, `ast_structural_v2` (train, corpus v1.2): `core` 0.614 / 0.556
+  → **0.607 / 0.540** (one true positive lost), `tsx` 0.154 / 0.500 → **0.200 / 0.750** (one
+  gained), pooled 0.529 / 0.552 → 0.521 / 0.552. Both gates pass. The targeted `cellOffset`
+  pair goes 0.44 → 0.83, but 15 pairs flip verdict in all: 7 new false positives, 6 removed,
+  and `ts-sem-debounce` 0.71 → 0.50. v1 breaks when a new name is inserted early; v2 breaks,
+  locally, when any extra occurrence is inserted (the debounce pair's `if (timer !== undefined)`
+  guard). The cascade was also an accidental discriminator between same-skeleton look-alikes
+  that declare different numbers of names. Distance caps 4, 8, 32 and none were no better.
 - Resolver fixes: **pair benchmark unchanged** (train 0.614 / 0.556; resolution feeds ranking
   and the traced badge, not detection). Files with every import traced, before → after:
   flask 35/35 → 23/35, starlette 48/48 → 46/48 (both src-layout, public, shallow clones at

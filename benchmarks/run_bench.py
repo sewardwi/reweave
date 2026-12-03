@@ -43,6 +43,7 @@ from corpus_schema import (
 
 from reweave_engine import LoadedUnit, TokenOverlapDetector
 from reweave_engine.detector import PairDetector
+from reweave_engine.normalize import IdentifierScheme
 from reweave_engine.structural import AstStructuralDetector
 from reweave_shared import CodeUnit, Span, Verdict
 
@@ -52,7 +53,8 @@ GATES_PATH = Path(__file__).parent / "gates.toml"
 #: exist so that "did that change help?" is answered by a number rather than by an argument.
 DETECTORS: dict[str, Callable[[], PairDetector]] = {
     "ast": AstStructuralDetector,
-    "ast_flat": lambda: AstStructuralDetector(indexed_identifiers=False),
+    "ast_v1": lambda: AstStructuralDetector(identifiers=IdentifierScheme.FIRST_OCCURRENCE),
+    "ast_flat": lambda: AstStructuralDetector(identifiers=IdentifierScheme.FLAT),
     "baseline": TokenOverlapDetector,
 }
 DEFAULT_DETECTOR = "ast"

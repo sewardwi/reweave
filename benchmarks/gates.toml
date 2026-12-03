@@ -49,6 +49,10 @@
 #          (2/14 = 0.143, 2/15 = 0.133); recall 0.45 requires at least 2 of the 4 positives.
 #          It is a regression alarm on the code customers write, not a claim about its quality.
 #          A precision of 0.15 on React look-alikes is stage 1's real number there (ADR-0019).
+#
+# ast_structural_v2 (identifiers encoded by distance to their previous use, replacing
+# first-occurrence numbering) on v1.2 train: core 0.607 / 0.540, tsx 0.200 / 0.750. Gate values
+# unchanged; both pass.
 
 # The quality bar is Phase 1's exit criteria: precision >= 0.90 at recall >= 0.50 on the holdout.
 # Stage 1 alone cannot reach it and is not expected to — a threshold sweep tops out around 0.76

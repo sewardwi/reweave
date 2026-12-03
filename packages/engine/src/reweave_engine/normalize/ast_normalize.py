@@ -15,17 +15,24 @@ itself, so keeping every anonymous node preserves `<=`, `??`, `?.`, and `!==` wh
 `value` both become a placeholder. Booleans, `null`, and `undefined` survive for the same reason
 — they are anonymous token types, so `return true` and `return false` never collide.
 
-**Identifiers are alpha-renamed by first occurrence, not flattened.** Erasing every name to one
-`ID` also erases argument order, and `(a, b) => a - b` and `(a, b) => b - a` collapse together —
-an ascending and a descending comparator scoring as identical. Numbering distinct names in order
-of first appearance (`ID0`, `ID1`, …) keeps full rename-invariance, because the numbering depends
-only on position, while preserving the data-flow shape that tells those two comparators apart.
+**Identifiers are encoded by distance to their previous use, not flattened.** Erasing every name
+to one `ID` also erases argument order, and `(a, b) => a - b` and `(a, b) => b - a` collapse
+together — an ascending and a descending comparator scoring as identical. So each occurrence of a
+name becomes the number of identifier positions back to that name's previous occurrence, and a
+first occurrence becomes 0 (Baker's parameterized strings). That is fully rename-invariant and
+keeps the data-flow shape: the two comparators encode as `^2 - ^2` and `^1 - ^3`.
+
+v1 numbered names by first appearance instead (`ID0`, `ID1`, …). That has the same invariance
+but not locality: one name inserted early renumbers every name after it, so two functions with
+character-identical bodies scored 0.44 because one signature had an extra type alias. A distance
+only changes for the occurrences whose span crosses the insertion.
 """
 
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final
 
 from tree_sitter import Node
@@ -72,26 +79,45 @@ _SKIP_TYPES: Final[frozenset[str]] = frozenset({"comment", "line_comment", "bloc
 IDENTIFIER_PLACEHOLDER: Final = "ID"
 LITERAL_PLACEHOLDER: Final = "LIT"
 
-#: Distinct names beyond this many collapse to the unindexed placeholder. Without a cap, a
-#: forty-variable function produces forty unique tokens and matches only itself, trading away
+
+class IdentifierScheme(StrEnum):
+    """How names are erased. The default is what the detector uses; the others exist so the
+    schemes are compared on the benchmark rather than argued about."""
+
+    DISTANCE = "distance"
+    """Distance in identifier positions to the name's previous occurrence; 0 for the first."""
+
+    FIRST_OCCURRENCE = "first_occurrence"
+    """v1: names numbered by first appearance. One inserted early name renumbers all later ones."""
+
+    FLAT = "flat"
+    """Every name the same placeholder. Loses argument order."""
+
+
+#: v1 only: distinct names beyond this many collapse to the unindexed placeholder. Without a cap,
+#: a forty-variable function produces forty unique tokens and matches only itself, trading away
 #: recall for a precision we do not need at that depth.
 DEFAULT_MAX_INDEXED: Final = 12
+
+#: Distances beyond this collapse to one token, for the same reason: a name last used forty
+#: positions ago is a fragile fact about the function, since any name inserted in between moves
+#: it, and an exact long distance mostly matches only itself.
+DEFAULT_MAX_DISTANCE: Final = 16
 
 
 def normalize_node(
     node: Node,
     source: bytes,
     *,
-    indexed: bool = True,
+    identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
     max_indexed: int = DEFAULT_MAX_INDEXED,
+    max_distance: int = DEFAULT_MAX_DISTANCE,
 ) -> list[str]:
-    """Pre-order walk producing the structural token sequence for a subtree.
-
-    Set ``indexed=False`` for the flat placeholder behavior, which exists so the two schemes can
-    be compared on the benchmark rather than argued about.
-    """
+    """Pre-order walk producing the structural token sequence for a subtree."""
     out: list[str] = []
     names: dict[str, str] = {}
+    last_seen: dict[str, int] = {}
+    position = 0
     stack: list[Node] = [node]
 
     while stack:
@@ -102,10 +128,21 @@ def normalize_node(
             continue
 
         if node_type in _IDENTIFIER_TYPES:
-            if not indexed:
+            if identifiers is IdentifierScheme.FLAT:
                 out.append(IDENTIFIER_PLACEHOLDER)
                 continue
             raw = source[current.start_byte : current.end_byte].decode("utf-8", errors="replace")
+            if identifiers is IdentifierScheme.DISTANCE:
+                previous = last_seen.get(raw)
+                distance = 0 if previous is None else position - previous
+                last_seen[raw] = position
+                position += 1
+                out.append(
+                    f"{IDENTIFIER_PLACEHOLDER}^{distance}"
+                    if distance <= max_distance
+                    else f"{IDENTIFIER_PLACEHOLDER}^far"
+                )
+                continue
             placeholder = names.get(raw)
             if placeholder is None:
                 placeholder = (
@@ -146,7 +183,7 @@ def normalize_unit(
     language: Language,
     *,
     tsx: bool = False,
-    indexed: bool = True,
+    identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
 ) -> NormalizedUnit:
     """Normalize a standalone snippet, and say whether it parsed cleanly.
 
@@ -157,7 +194,7 @@ def normalize_unit(
     parser = get_parser(language, tsx=tsx)
     data = source.encode("utf-8")
     root = parser.parse(data).root_node
-    return NormalizedUnit(normalize_node(root, data, indexed=indexed), root.has_error)
+    return NormalizedUnit(normalize_node(root, data, identifiers=identifiers), root.has_error)
 
 
 def normalize_source(
@@ -165,10 +202,10 @@ def normalize_source(
     language: Language,
     *,
     tsx: bool = False,
-    indexed: bool = True,
+    identifiers: IdentifierScheme = IdentifierScheme.DISTANCE,
 ) -> list[str]:
     """The normalized tokens of a standalone snippet (see `normalize_unit`)."""
-    return normalize_unit(source, language, tsx=tsx, indexed=indexed).tokens
+    return normalize_unit(source, language, tsx=tsx, identifiers=identifiers).tokens
 
 
 def structural_hash(tokens: list[str]) -> str:
