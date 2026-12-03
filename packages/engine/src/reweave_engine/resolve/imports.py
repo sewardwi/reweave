@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Final
 
@@ -42,9 +43,15 @@ class UnresolvedReason(StrEnum):
     """Python `from x import *`. Same problem."""
 
     NAMESPACE_IMPORT = "namespace_import"
-    """`import * as m from './x'` or Python `import pkg.mod`, where the target is **inside the
-    repository**. Calls arrive as `m.foo()`, which v1 does not follow, so a symbol we track may
-    have callers we cannot see."""
+    """A whole module bound to a name, where the module is **inside the repository**:
+    `import * as m from './x'`, `const m = require('./x')`, Python `import pkg.mod` and
+    `from pkg import mod`. Calls arrive as `m.foo()`, which v1 does not follow, so a symbol we
+    track may have callers we cannot see."""
+
+    AMBIGUOUS_MODULE = "ambiguous_module"
+    """An absolute Python module name that matches a file under more than one source root — two
+    services in one repository that each have a top-level `app` package. Which file runs depends
+    on `sys.path`, which we cannot see, so we follow neither."""
 
     EXTERNAL_PACKAGE = "external_package"
     """Resolves outside the repository. Recorded for the counts, but **not** a hole in our graph:
@@ -144,7 +151,7 @@ def _js_imports(root: Node, source: bytes, path: str) -> FileImports:
     for node in _walk(root):
         line = node.start_point[0] + 1
 
-        # `import(...)` and `require(...)` with a computed argument.
+        # `import(...)` and `require(...)`.
         if node.type == "call_expression":
             callee = node.child_by_field_name("function")
             if callee is None:
@@ -152,13 +159,21 @@ def _js_imports(root: Node, source: bytes, path: str) -> FileImports:
             callee_text = _text(callee, source)
             if callee_text in {"require", "import"}:
                 args = node.child_by_field_name("arguments")
-                literal = args is not None and any(
-                    child.type == "string" for child in args.children
+                literal = next(
+                    (child for child in (args.children if args else []) if child.type == "string"),
+                    None,
                 )
-                if not literal:
+                if literal is None:
                     unresolved.append(
                         Unresolved(UnresolvedReason.DYNAMIC_IMPORT, callee_text, path, line)
                     )
+                else:
+                    # `const m = require('./money')` binds the whole module, and the calls that
+                    # follow are `m.formatMoney()`. Even destructured, `const { f } = require()`
+                    # is not parsed as an import. Either way a caller can hide behind it — a hole
+                    # when './money' is a repo file, nothing at all when it is a package.
+                    specifier = _strip_quotes(_text(literal, source))
+                    namespaces.append(NamespaceImport(specifier, line))
             continue
 
         if node.type != "import_statement" and node.type != "export_statement":
@@ -220,9 +235,11 @@ def _python_imports(root: Node, source: bytes, path: str) -> FileImports:
                 )
                 continue
 
-            for child in node.children:
-                if child is module_node:
-                    continue
+            # The imported names are the statement's `name` fields. Walking all children and
+            # skipping `child is module_node` never skipped anything — tree-sitter hands out a
+            # fresh wrapper per access — so `from a.b import c` also imported a bogus `a.b`, and
+            # every unresolved absolute from-import was counted twice.
+            for child in node.children_by_field_name("name"):
                 if child.type == "dotted_name":
                     name = _text(child, source)
                     imports.append(ImportedName(name, name, specifier, line))
@@ -313,6 +330,51 @@ def _resolve_js(
     return None, UnresolvedReason.MISSING_TARGET
 
 
+@dataclass(frozen=True, slots=True)
+class _PythonLayout:
+    """Where absolute Python imports can start from, inferred from the files alone."""
+
+    roots: tuple[str, ...]
+    """Directories that hold a top-level package: the repository root, plus the parent of every
+    package directory whose own parent is not a package — `src/` in a src layout,
+    `packages/engine/src/` in a monorepo."""
+
+    top_level_names: frozenset[str]
+    """First segments that name something in this repository. An import starting with one of
+    these that matches no file is a missing in-repo module, not a third-party package."""
+
+
+def _parent(path: str) -> str:
+    return path.rsplit("/", 1)[0] if "/" in path else ""
+
+
+def _join(root: str, path: str) -> str:
+    return f"{root}/{path}" if root else path
+
+
+@lru_cache(maxsize=8)
+def _python_layout(known_files: frozenset[str]) -> _PythonLayout:
+    python_files = [path for path in known_files if path.endswith(".py")]
+    package_dirs = {_parent(path) for path in python_files if path.endswith("/__init__.py")}
+    roots = {""} | {_parent(d) for d in package_dirs if _parent(d) not in package_dirs}
+    names: set[str] = set()
+    for path in python_files:
+        for root in roots:
+            if root and not path.startswith(f"{root}/"):
+                continue
+            # The first segment under a root, whether a package, a namespace package (a directory
+            # with no `__init__.py`) or a plain module.
+            relative = path[len(root) + 1 :] if root else path
+            names.add(relative.split("/", 1)[0].removesuffix(".py"))
+    return _PythonLayout(tuple(sorted(roots)), frozenset(names))
+
+
+def _module_files(base: str, known_files: frozenset[str]) -> list[str]:
+    return [
+        candidate for candidate in (f"{base}.py", f"{base}/__init__.py") if candidate in known_files
+    ]
+
+
 def _resolve_python(
     specifier: str, importing_path: str, known_files: frozenset[str]
 ) -> tuple[str | None, UnresolvedReason | None]:
@@ -324,17 +386,31 @@ def _resolve_python(
         for _ in range(dots - 1):
             base = base.parent
         target = base / remainder.replace(".", "/") if remainder else base
-    else:
-        target = PurePosixPath(specifier.replace(".", "/"))
+        found = _module_files(_normalize(target.as_posix()), known_files)
+        return (found[0], None) if found else (None, UnresolvedReason.MISSING_TARGET)
 
-    normalized = _normalize(target.as_posix())
-    for candidate in (f"{normalized}.py", f"{normalized}/__init__.py"):
-        if candidate in known_files:
-            return candidate, None
+    # Absolute. Resolving only from the repository root misfiled every import in a src-layout
+    # or monorepo project as a third-party package — and an external package is not a hole, so
+    # those files read as fully traced while none of their calls into the repo were counted.
+    layout = _python_layout(known_files)
+    roots = list(layout.roots)
+    script_dir = _parent(importing_path)
+    if _join(script_dir, "__init__.py") not in known_files and script_dir not in roots:
+        # A file outside any package is run as a script, and Python puts its own directory
+        # first on `sys.path`: `import helpers` beside `scripts/run.py` is `scripts/helpers.py`.
+        roots.append(script_dir)
 
-    # An absolute specifier that matches no file is almost always a third-party package.
-    if specifier.startswith("."):
+    module = specifier.replace(".", "/")
+    found = sorted(
+        {match for root in roots for match in _module_files(_join(root, module), known_files)}
+    )
+    if len(found) == 1:
+        return found[0], None
+    if found:
+        return None, UnresolvedReason.AMBIGUOUS_MODULE
+    if specifier.split(".", 1)[0] in layout.top_level_names:
         return None, UnresolvedReason.MISSING_TARGET
+    # Matches nothing we have and starts with no name we know: a third-party package.
     return None, UnresolvedReason.EXTERNAL_PACKAGE
 
 
