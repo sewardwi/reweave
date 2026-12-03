@@ -10,6 +10,7 @@ from reweave_engine.parsing.extract import (
 from reweave_engine.parsing.languages import (
     EXTENSIONS,
     get_parser,
+    is_tsx_path,
     language_for_path,
     parser_for_path,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "extract_file",
     "extract_units",
     "get_parser",
+    "is_tsx_path",
     "language_for_path",
     "parser_for_path",
 ]

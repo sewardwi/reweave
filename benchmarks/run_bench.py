@@ -22,13 +22,14 @@ import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 from corpus_schema import (
     Advisability,
     LabeledPair,
     PairLabel,
+    PointerSource,
     Source,
     Split,
     load_corpus,
@@ -78,9 +79,12 @@ class Scores:
 def _to_loaded_unit(source: Source, pair: LabeledPair, side: str) -> LoadedUnit:
     text = resolve_text(source)
     line_count = max(1, len(text.splitlines()))
+    # The extension travels with the unit because the engine picks a grammar from it: a `.tsx`
+    # pair scored under an extensionless path would be parsed as plain TypeScript.
+    suffix = PurePosixPath(source.path).suffix if isinstance(source, PointerSource) else ""
     return LoadedUnit(
         unit=CodeUnit(
-            path=f"corpus/{pair.pair_id}/{side}",
+            path=f"corpus/{pair.pair_id}/{side}{suffix}",
             span=Span(start_line=1, end_line=line_count),
             language=pair.language,
             name=source.name,

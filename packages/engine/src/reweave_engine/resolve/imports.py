@@ -20,7 +20,7 @@ from typing import Final
 
 from tree_sitter import Node
 
-from reweave_engine.parsing.languages import get_parser
+from reweave_engine.parsing.languages import get_parser, is_tsx_path
 from reweave_shared import Language
 
 
@@ -255,8 +255,7 @@ def _python_imports(root: Node, source: bytes, path: str) -> FileImports:
 
 def extract_imports(source: str, path: str, language: Language) -> FileImports:
     """Parse a file's imports. Never raises: an unparseable file yields nothing."""
-    tsx = path.endswith(".tsx")
-    parser = get_parser(language, tsx=tsx)
+    parser = get_parser(language, tsx=is_tsx_path(path))
     data = source.encode("utf-8")
     return imports_from_tree(parser.parse(data).root_node, data, path, language)
 

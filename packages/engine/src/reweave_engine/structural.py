@@ -18,6 +18,7 @@ from typing import Final
 from reweave_engine.baseline import textual_overlap
 from reweave_engine.detector import LoadedUnit
 from reweave_engine.normalize import normalize_source, shingles, structural_hash
+from reweave_engine.parsing import is_tsx_path
 from reweave_shared import (
     ConsolidationAdvice,
     ExclusionRule,
@@ -58,7 +59,7 @@ def _jaccard(left: set[str], right: set[str]) -> float:
 class AstStructuralDetector:
     """Structural similarity over alpha-renamed AST token streams.
 
-    Normalized tokens are memoized per instance, keyed by language and source text, because a
+    Normalized tokens are memoized per instance, keyed by grammar and source text, because a
     unit appears in as many candidate pairs as it has near-neighbours — fourteen copies of one
     method are fourteen units in thirteen pairs each — and re-parsing it for every pair was most
     of this detector's cost. The memo holds token streams for every unit judged, so construct
@@ -77,7 +78,7 @@ class AstStructuralDetector:
         self._uncertain_band = uncertain_band
         self._shingle_width = shingle_width
         self._indexed = indexed_identifiers
-        self._token_memo: dict[tuple[Language, str], list[str]] = {}
+        self._token_memo: dict[tuple[Language, bool, str], list[str]] = {}
 
     @property
     def name(self) -> str:
@@ -87,11 +88,13 @@ class AstStructuralDetector:
     def _tokens(self, unit: LoadedUnit) -> list[str]:
         # Keyed on the text itself, not `content_hash`: the hash is whatever the caller put in
         # the CodeUnit, and a caller that left it a placeholder must get correct tokens, not
-        # another unit's.
-        key = (unit.unit.language, unit.text)
+        # another unit's. The grammar is part of the key because the same text parses
+        # differently as .ts and as .tsx.
+        tsx = is_tsx_path(unit.unit.path)
+        key = (unit.unit.language, tsx, unit.text)
         tokens = self._token_memo.get(key)
         if tokens is None:
-            tokens = normalize_source(unit.text, unit.unit.language, indexed=self._indexed)
+            tokens = normalize_source(unit.text, unit.unit.language, tsx=tsx, indexed=self._indexed)
             self._token_memo[key] = tokens
         return tokens
 
