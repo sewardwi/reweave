@@ -107,6 +107,17 @@ done" below before reading any number here as a product claim.
   report's coverage figures.
 - Circular import between `report.html` and `scan` (snippet reading moved to
   `report.snippets`); import order is now covered by tests.
+- **JS/TS default imports were never recorded.** `import Button from './Button'` produced no
+  binding, so calls through it vanished while the file still read as fully resolved — a caller
+  Phase 4 could neither see nor know it was missing. When one *was* looked up, the importer's
+  local name was matched against the target module, which could bind a different function that
+  happened to share the name. A default now resolves through the module's `export default`.
+  Every import is followed to the definition behind it: through `export { a as b }`, barrel
+  re-exports (`export { default as Button } from './Button'`), and a Python package's own
+  imports in `__init__.py`. An import whose chain passes through `export *`, a wildcard, a path
+  alias or a missing module marks **the importer** unresolved, not only the barrel.
+- Asset imports (`import styles from './x.module.css'`, fonts, images, JSON) read as missing
+  files. They are now `asset_import`, counted but not a hole: a stylesheet cannot call a function.
 - Repo-eval provenance: the ship-gate record described the scanned repository as "a private
   repository belonging to a design partner." It is `bb-neural-decoder`, it is public, and it
   belongs to the author. Corrected across manifests, directory names, the corpus filename,
@@ -147,6 +158,14 @@ done" below before reading any number here as a product claim.
   `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
   sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
   `from . import json`, `from starlette import status` and a generated `_version` module.
+- Default-import and re-export resolution: **pair benchmark unchanged** (train 0.614 / 0.556).
+  Same clones as above plus excalidraw `548eff0` and superset `d30affc`. Resolved call sites:
+  excalidraw 5629 → 5655, superset `superset-frontend/src` 3143 → 3240, flask 64 → 90,
+  starlette 114 → 114. Files fully resolved: excalidraw 164 → 128, superset 247 → 242, flask
+  23 → 23, starlette 46 → 45. Every newly unresolved JS file is unresolved only by `path_alias`,
+  a default import from a bare package name (`import clsx from "clsx"`) that the existing rule
+  cannot tell from a tsconfig alias. The starlette file imports `__version__` through a
+  generated `_version` module. Clusters are unchanged; excalidraw cluster call sites 527 → 530.
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.

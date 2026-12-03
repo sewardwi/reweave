@@ -2,7 +2,11 @@
 
 **What v1 resolves, stated exactly, because the boundary is the product decision:** a reference
 is a call to a *bare identifier* — `formatMoney(x)` — where that identifier is either defined at
-module level in the same file or imported into it by name. That is it.
+module level in the same file or imported into it by name or as a default. An import is followed
+to the definition behind it: through `export default`, `export { a as b }`, re-exports from a
+barrel file (`export { default as Button } from './Button'`), and a Python package's own
+imports (`from .core import helper` in `__init__.py`). It is never matched on the importer's
+local name. That is it.
 
 **What it does not resolve**, and how each is handled:
 
@@ -15,6 +19,9 @@ module level in the same file or imported into it by name. That is it.
   `import pkg.money` can. Only the latter is recorded as unresolved. Wildcard imports, star
   re-exports, dynamic `import()`, path aliases, ambiguous module names, and specifiers that point
   nowhere are always recorded.
+* An import whose chain of re-exports reaches one of those is recorded **on the importer** too.
+  `import { Button } from './components'`, where `components/index.ts` has `export *`, can hide
+  a caller of `Button` in the importing file, so that file is not fully resolved.
 * "Inside the repository" for an absolute Python import means under any source root the files
   imply — the repository root, `src/`, or each package root of a monorepo — not only the top.
 
@@ -34,6 +41,8 @@ from tree_sitter import Node
 from reweave_engine.parsing.extract import extract_units_from_tree
 from reweave_engine.parsing.languages import parser_for_path
 from reweave_engine.resolve.imports import (
+    NOT_A_HOLE,
+    ModuleExports,
     Unresolved,
     UnresolvedReason,
     imports_from_tree,
@@ -86,9 +95,7 @@ class SymbolGraph:
     def holes_for(self, path: str) -> list[Unresolved]:
         """The unresolved records in a file that could hide a caller of repo code."""
         return [
-            item
-            for item in self.unresolved
-            if item.path == path and item.reason is not UnresolvedReason.EXTERNAL_PACKAGE
+            item for item in self.unresolved if item.path == path and item.reason not in NOT_A_HOLE
         ]
 
     def is_fully_resolved(self, path: str) -> bool:
@@ -98,10 +105,11 @@ class SymbolGraph:
         cost of a false ``True`` is a silent break in a customer's build that our test gate may
         not catch.
 
-        External packages are excluded, and that exclusion is load-bearing rather than a
-        loosening. A third-party import cannot define or call a repo-local symbol, so counting it
-        as a hole blocks essentially every file — measured on httpx, treating `import ssl` as a
-        hole left 4 of 60 files remediable, which would make the gate useless and Phase 4 inert.
+        External packages and asset imports are excluded, and that exclusion is load-bearing
+        rather than a loosening. Neither a third-party package nor a stylesheet can define or call
+        a repo-local symbol, so counting them as holes blocks essentially every file. Measured on
+        httpx, treating `import ssl` as a hole left 4 of 60 files remediable, which would make the
+        gate useless and Phase 4 inert.
         """
         return not self.holes_for(path)
 
@@ -128,6 +136,63 @@ class _Parsed:
     language: Language
     data: bytes
     root: Node
+
+
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    """An imported name whose module resolved to a repo file; the name itself is not yet found."""
+
+    target: str
+    source_name: str
+    specifier: str
+    line: int
+
+
+#: Unresolved reasons that make every name a module exposes uncertain, not just one.
+_OPAQUE_MODULE: frozenset[UnresolvedReason] = frozenset(
+    {UnresolvedReason.STAR_REEXPORT, UnresolvedReason.WILDCARD_IMPORT}
+)
+
+#: Re-export chains longer than this are treated as cycles. Real barrels are two or three deep.
+_MAX_CHAIN = 32
+
+
+@dataclass(frozen=True, slots=True)
+class _Modules:
+    """Per-file facts needed to follow an imported name to the definition behind it."""
+
+    definitions: dict[tuple[str, str], Definition]
+    bindings: dict[str, dict[str, _Binding]]
+    declined: dict[str, dict[str, UnresolvedReason]]
+    exports: dict[str, ModuleExports]
+    opaque: dict[str, UnresolvedReason]
+
+    def follow(self, path: str, name: str) -> tuple[str, str] | UnresolvedReason | None:
+        """Where ``name``, as exported by ``path``, is defined.
+
+        Returns the definition's key, or the reason it cannot be seen, or None when the name is
+        not a tracked definition at all (a constant, a type, an expression-valued default). Only
+        the first two can hide a caller; None cannot, because nothing it names is in the graph.
+        """
+        for _ in range(_MAX_CHAIN):
+            exports = self.exports.get(path)
+            if exports is not None:
+                name = exports.local_name(name)
+            if (path, name) in self.definitions:
+                return (path, name)
+            binding = self.bindings.get(path, {}).get(name)
+            if binding is not None:
+                path, name = binding.target, binding.source_name
+                continue
+            declined = self.declined.get(path, {}).get(name)
+            if declined is not None:
+                return declined
+            # `export *` never re-exports a default, so a JS default cannot hide behind one.
+            star_can_hide_it = not (name == "default" and exports is not None)
+            if path in self.opaque and star_can_hide_it:
+                return self.opaque[path]
+            return None
+        return None
 
 
 def _python_submodule(specifier: str, name: str) -> str:
@@ -178,11 +243,26 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
             graph.definitions.setdefault((path, bare), Definition(bare, path, extracted.unit))
 
     # Pass 2: imports, with every decline recorded.
-    imported: dict[str, dict[str, tuple[str, str]]] = {}
+    bindings: dict[str, dict[str, _Binding]] = {}
+    declined: dict[str, dict[str, UnresolvedReason]] = defaultdict(dict)
+    exports: dict[str, ModuleExports] = {}
+    opaque: dict[str, UnresolvedReason] = {}
     for path, tree in parsed.items():
         language = tree.language
         file_imports = imports_from_tree(tree.root, tree.data, path, language)
         graph.unresolved.extend(file_imports.unresolved)
+        for record in file_imports.unresolved:
+            if record.reason in _OPAQUE_MODULE:
+                opaque.setdefault(path, record.reason)
+
+        if file_imports.exports is not None:
+            exports[path] = file_imports.exports
+            for public, specifier in file_imports.exports.namespaces.items():
+                target, reason = resolve_specifier(specifier, path, known_files, language)
+                if target is not None:
+                    declined[path][public] = UnresolvedReason.NAMESPACE_IMPORT
+                elif reason is not None and reason not in NOT_A_HOLE:
+                    declined[path][public] = reason
 
         for namespace in file_imports.namespace_imports:
             target, reason = resolve_specifier(namespace.specifier, path, known_files, language)
@@ -193,12 +273,12 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
                         UnresolvedReason.NAMESPACE_IMPORT, namespace.specifier, path, namespace.line
                     )
                 )
-            elif reason is not None and reason is not UnresolvedReason.EXTERNAL_PACKAGE:
+            elif reason is not None and reason not in NOT_A_HOLE:
                 graph.unresolved.append(
                     Unresolved(reason, namespace.specifier, path, namespace.line)
                 )
 
-        local: dict[str, tuple[str, str]] = {}
+        file_bindings: dict[str, _Binding] = {}
         for item in file_imports.imports:
             submodule = None
             if language is Language.PYTHON:
@@ -211,15 +291,33 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
                     graph.unresolved.append(
                         Unresolved(UnresolvedReason.NAMESPACE_IMPORT, submodule, path, item.line)
                     )
+                    # The name is a module; nothing calls a module, so there is nothing to bind.
+                    continue
 
             target, reason = resolve_specifier(item.specifier, path, known_files, language)
             if target is None:
-                # When the name turned out to be a submodule, `pkg` is a directory without an
-                # `__init__.py`, not a missing or external module, and is already recorded.
-                if reason is not None and submodule is None:
+                if reason is not None:
                     graph.unresolved.append(Unresolved(reason, item.specifier, path, item.line))
+                    if reason not in NOT_A_HOLE:
+                        # A barrel re-exporting through an alias passes the blind spot along.
+                        declined[path][item.local_name] = reason
                 continue
-            local[item.local_name] = (target, item.source_name)
+            file_bindings[item.local_name] = _Binding(
+                target, item.source_name, item.specifier, item.line
+            )
+        bindings[path] = file_bindings
+
+    # Pass 2b: follow every binding to its definition, now that every module's exports are known.
+    modules = _Modules(graph.definitions, bindings, dict(declined), exports, opaque)
+    imported: dict[str, dict[str, tuple[str, str]]] = {}
+    for path, file_bindings in bindings.items():
+        local: dict[str, tuple[str, str]] = {}
+        for local_name, binding in file_bindings.items():
+            found = modules.follow(binding.target, binding.source_name)
+            if isinstance(found, UnresolvedReason):
+                graph.unresolved.append(Unresolved(found, binding.specifier, path, binding.line))
+            elif found is not None:
+                local[local_name] = found
         imported[path] = local
 
     # Pass 3: references.
@@ -232,11 +330,7 @@ def build_symbol_graph(files: Mapping[str, str]) -> SymbolGraph:
             if (path, name) in graph.definitions:
                 target_path = path
             elif name in local_imports:
-                candidate_path, source_name = local_imports[name]
-                resolved_name = name if source_name == "default" else source_name
-                if (candidate_path, resolved_name) in graph.definitions:
-                    target_path = candidate_path
-                    target_name = resolved_name
+                target_path, target_name = local_imports[name]
 
             if target_path is None:
                 continue
