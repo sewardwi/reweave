@@ -65,6 +65,25 @@ class Reference:
     line: int
 
 
+@dataclass(frozen=True, slots=True)
+class _Index:
+    """Lookups by file and by definition, built once instead of scanning every list per query."""
+
+    sizes: tuple[int, int]
+    calls: dict[tuple[str, str], list[Reference]]
+    unresolved: dict[str, list[Unresolved]]
+
+    @staticmethod
+    def build(references: list[Reference], unresolved: list[Unresolved]) -> _Index:
+        calls: dict[tuple[str, str], list[Reference]] = defaultdict(list)
+        for ref in references:
+            calls[(ref.target_path, ref.name)].append(ref)
+        by_path: dict[str, list[Unresolved]] = defaultdict(list)
+        for item in unresolved:
+            by_path[item.path].append(item)
+        return _Index((len(references), len(unresolved)), dict(calls), dict(by_path))
+
+
 @dataclass
 class SymbolGraph:
     definitions: dict[tuple[str, str], Definition] = field(
@@ -72,23 +91,34 @@ class SymbolGraph:
     )
     references: list[Reference] = field(default_factory=list[Reference])
     unresolved: list[Unresolved] = field(default_factory=list[Unresolved])
+    _index: _Index | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _lookup(self) -> _Index:
+        # Every query used to scan every record: a full scan of superset's backend asked
+        # `is_fully_resolved` 81,883 times over ~18,000 records, which was 70 of its 112 seconds.
+        # The lists are only ever appended to while the graph is built, so their lengths are
+        # enough to tell a stale index from a current one.
+        sizes = (len(self.references), len(self.unresolved))
+        if self._index is None or self._index.sizes != sizes:
+            self._index = _Index.build(self.references, self.unresolved)
+        return self._index
 
     def call_sites(self, path: str, name: str) -> list[Reference]:
         """Every resolved call site of a definition, excluding its own recursive calls."""
-        return [ref for ref in self.references if ref.target_path == path and ref.name == name]
+        return list(self._lookup().calls.get((path, name), ()))
 
     def call_site_count(self, path: str, name: str) -> int:
-        return len(self.call_sites(path, name))
+        return len(self._lookup().calls.get((path, name), ()))
 
     def unresolved_for(self, path: str) -> list[Unresolved]:
-        return [item for item in self.unresolved if item.path == path]
+        return list(self._lookup().unresolved.get(path, ()))
 
     def holes_for(self, path: str) -> list[Unresolved]:
         """The unresolved records in a file that could hide a caller of repo code."""
         return [
             item
-            for item in self.unresolved
-            if item.path == path and item.reason is not UnresolvedReason.EXTERNAL_PACKAGE
+            for item in self._lookup().unresolved.get(path, ())
+            if item.reason is not UnresolvedReason.EXTERNAL_PACKAGE
         ]
 
     def is_fully_resolved(self, path: str) -> bool:

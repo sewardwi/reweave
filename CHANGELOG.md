@@ -69,6 +69,10 @@ done" below before reading any number here as a product claim.
   shown whenever the same file also had a real hole.
 - New `UnresolvedReason.AMBIGUOUS_MODULE`: an absolute Python module name that matches files
   under two source roots (two services each with a top-level `app`). Followed neither way.
+- `SymbolGraph` lookups (`call_sites`, `unresolved_for`, `holes_for`, `is_fully_resolved`) go
+  through an index built once, instead of scanning every reference or unresolved record per
+  query. On main, report assembly asked `is_fully_resolved` 81,883 times over ~18,000 records on
+  superset's Python backend: 70 of the scan's 112 seconds.
 - All git calls go through `reweave_engine.git.run_git`, which disables `core.fsmonitor` (a repo's
   local config must not make us run a command), prints paths unquoted, and clears the
   repository-locating variables git exports into hooks.
@@ -148,6 +152,27 @@ done" below before reading any number here as a product claim.
   sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
   `from . import json`, `from starlette import status` and a generated `_version` module.
 
+- **Scale, stage 1:** first scans above 191 files. Apache Superset at `d30affc` (public, shallow
+  clone), MacBook Pro M1 Pro (10 cores, 32 GB), `reweave-audit scan <tree> --json out.json
+  --quiet`, wall time from `/usr/bin/time -l`, tests excluded (the default); lines are newlines
+  in the scanned files:
+
+  | Tree | Files | Lines | main | after | Peak RSS | Complete? |
+  |---|---|---|---|---|---|---|
+  | `superset-frontend/src` | 1,391 | 268k | 31 s | 26 s | 515 MB | yes |
+  | `superset-frontend` | 2,829 | 482k | 48 s | 42 s | 851 MB | yes |
+  | `superset` (Python) | 1,715 | 430k | 112 s | 41 s | 852 MB | budget hit; 3 oversized buckets |
+  | whole repository | 4,711 | 956k | 137 s | 83 s | 1.7 GB | budget hit; 4 oversized buckets |
+
+  "after" includes the resolver change, whose rewrite of the untraced-reasons loop removed most of
+  the Python backend's quadratic cost on its own (41.4 s); the lookup index adds 0.7 s there and
+  removes the remaining per-query scans that grow with repository size. Output with and without
+  the index is identical; a re-run of the same scan is byte-identical apart from its timestamp.
+  Lifting the 50,000-pair budget (judging all 146,793 / 180,491 candidates) costs 9 s / 15 s and
+  yields **identical cluster sets**: the strongest-first budget lost nothing here. The oversized
+  buckets (939 / 1,179 functions skipped) are a real coverage gap the budget does not touch.
+  MinHash signatures are now the largest stage (27 s of the Python backend's 41 s), pure Python.
+
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
@@ -155,7 +180,8 @@ done" below before reading any number here as a product claim.
 - Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision is 0.614.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
-- 300k-LOC scan in ≤ 10 min: never measured above 191 files.
+- 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will
+  spend most of the budget, do not run yet.
 - Per-scan LLM cost measured and logged: not measurable while no model call is ever made.
 - Three pairs from the walkthrough landed in the holdout — 3 of its 21 negatives — from the
   same run whose adjudications wrote the new rules. Whether that compromises the split is an
