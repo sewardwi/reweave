@@ -14,7 +14,7 @@ done" below before reading any number here as a product claim.
   feeding structural fingerprints (`normalize/`).
 - MinHash/LSH candidate generation: 128 permutations, 32 bands, a hard 50,000-pair budget, and
   a `CandidateSet` that reports truncation rather than hiding it (`fingerprint/minhash.py`).
-- Conservative import/symbol resolution with a seven-value `UnresolvedReason` taxonomy.
+- Conservative import/symbol resolution with an eight-value `UnresolvedReason` taxonomy.
   Unresolved references are counted and surfaced, never guessed (`resolve/`).
 - Clustering with blast-radius ranking (`blast_radius_v1`, call sites × churn, formula
   published in the module) and cluster cohesion — `edge_density` and `weakest_edge` — so a
@@ -48,7 +48,7 @@ done" below before reading any number here as a product claim.
   followed. It never meant a merge was safe, and stage 1 cannot judge that. "Removable lines" is
   now "lines in extra copies", "copies of one behavior" is "structurally similar functions", and
   the CLI and HTML both say up front that clusters match on structure and have not been checked
-  for behavior or advisability. The JSON field `safely_remediable` is unchanged (schema v1).
+  for behavior or advisability.
 - File discovery asks git (`ls-files --cached --others --exclude-standard`) inside a work tree,
   so `.gitignore` is honoured exactly; `SKIP_DIRS` still applies on top. Outside git, the walk
   now prunes skipped directories instead of visiting and discarding everything inside them.
@@ -61,6 +61,14 @@ done" below before reading any number here as a product claim.
   gap would read as a clean bill.
 - Each file is parsed once by the call graph (was three times), each unit is normalized once per
   scan by the structural detector (was once per candidate pair), and each file is read once.
+- **Report schema `reweave.audit/v2`.** `safely_remediable` is now `imports_traced` and
+  `blocked_reasons` is `untraced_reasons`, so the JSON names the fact it checks rather than a
+  remediation decision. The check covers the cluster's own files only: a caller elsewhere that
+  reaches a member through a namespace import is not seen, so Phase 4 must not use it as a
+  rewrite gate as it stands. `untraced_reasons` no longer lists `external_package`, which was
+  shown whenever the same file also had a real hole.
+- New `UnresolvedReason.AMBIGUOUS_MODULE`: an absolute Python module name that matches files
+  under two source roots (two services each with a top-level `app`). Followed neither way.
 - All git calls go through `reweave_engine.git.run_git`, which disables `core.fsmonitor` (a repo's
   local config must not make us run a command), prints paths unquoted, and clears the
   repository-locating variables git exports into hooks.
@@ -74,6 +82,21 @@ done" below before reading any number here as a product claim.
   file, so an in-repo module was filed as an external package. The file then read as fully
   traced while every `m.fn()` call into the repo went uncounted. The module name is now taken
   from the import's `name` field and correctly recorded as a namespace-import hole.
+- Absolute Python imports resolved only from the repository root, so in a src-layout or
+  monorepo project every in-repo import was filed as a third-party package. An external package
+  is not a hole, so those files read as fully traced while none of their calls into the
+  repository were counted. Source roots are now inferred from the files (the parent of each
+  top-level package), a script's own directory is searched as Python would, and an import that
+  starts with an in-repo package name but matches no file is a missing target, not external.
+- Python `from pkg import money` binding a *module* was recorded as a named import, so
+  `money.format_money()` went uncounted while the file read as traced. It is now a namespace
+  hole, absolute or relative.
+- CommonJS `require('./money')` and literal `import('./money')` were not recorded at all; calls
+  through the bound module were invisible. A literal specifier now resolves like an ES namespace
+  import: a hole when it names a repo file, nothing when it names a package.
+- Every Python `from a.b import c` also recorded `a.b` as an imported name (an identity check on
+  tree-sitter nodes never matched), double-counting unresolved absolute from-imports in the
+  report's coverage figures.
 - Circular import between `report.html` and `scan` (snippet reading moved to
   `report.snippets`); import order is now covered by tests.
 - Repo-eval provenance: the ship-gate record described the scanned repository as "a private
@@ -99,12 +122,19 @@ done" below before reading any number here as a product claim.
   are now corrected. Gate *values* were deliberately left at 0.57/0.47 pending a decision —
   raising them is a ratchet change, not a cleanup.
 - Holdout (44 pairs) deliberately not scored. It stays sealed until the Phase 1 gate.
-- 211 tests pass; `pyright --strict` reports 0 errors.
+- 225 tests pass; `pyright --strict` reports 0 errors.
 - Scan hygiene changes: **pair benchmark unchanged** (train 0.614 / 0.556). Scanning the same
   tree before and after yields identical clusters, pairs and coverage; only churn values differ,
   which was the bug. File discovery on this repository: 2.61 s → 0.06 s. Full self-scan:
   8.9 s → 0.6 s, though most of that is no longer scanning 131 gitignored files. On an identical
   file set (`benchmarks/.cache`, 131 files) a scan went 3.9 s → 3.3 s.
+
+- Resolver fixes: **pair benchmark unchanged** (train 0.614 / 0.556; resolution feeds ranking
+  and the traced badge, not detection). Files with every import traced, before → after:
+  flask 35/35 → 23/35, starlette 48/48 → 46/48 (both src-layout, public, shallow clones at
+  `49943b5` and `3b1f01e`); this repository's `packages/` stays 35/35 but its resolved call
+  sites go 77 → 99. Each new flask and starlette hole was read by hand: `from . import typing`,
+  `from . import json`, `from starlette import status` and a generated `_version` module.
 
 ### Not yet done (Phase 1 exit criteria, none met)
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
