@@ -1,0 +1,226 @@
+# Realism suite: pinned public repositories, and what reading them should look like.
+# Run with `make realism` (`--all` adds the slow ones). See run_realism.py for why it exists.
+#
+# Each repository is chosen for its SHAPE, because shapes are where reading goes wrong: a
+# src-layout package, a monorepo with several source roots, React/TSX, CommonJS, sheer size.
+# Commits are full SHAs. Changing one means re-measuring and re-checking every fact below.
+#
+# Two kinds of entry:
+#
+#   [repo.expect]  Health bounds, measured on the commit and set just past the measurement, the
+#                  same way benchmarks/gates.toml is. Each one catches a class of bug: a parse
+#                  error ceiling catches a wrong grammar, a unit floor catches files silently
+#                  dropped, a resolution floor catches the resolver giving up.
+#                  They are a ratchet: tighten when a fix moves the number, never loosen
+#                  without writing down why.
+#
+#   [[repo.fact]]  One thing checked by hand in the source: a caller that exists, a hole that
+#                  is real, a file that should be read. `why` says what was checked.
+#                  `known_gap` marks a fact the engine gets wrong today. It is reported, not
+#                  failed, and the run FAILS once the fact starts holding, until the known_gap
+#                  line is deleted. A fix cannot land without updating the record.
+#
+# Measured 2026-12-02 on main at 146f2a8, M1 Pro. Parse-error shares are per grammar: the share
+# of extracted functions whose standalone syntax tree contained an error.
+
+[[repo]]
+name = "flask"
+url = "https://github.com/pallets/flask"
+commit = "49943b5a94413a530761350f04e896f76e8d620e"
+license = "BSD-3-Clause"
+shape = "src-layout Python package"
+
+[repo.expect]
+max_parse_error_share = { python = 0.005 }  # measured 0.0
+min_units = 340                              # measured 364
+min_fully_resolved_share = 0.6               # measured 0.657 (23 of 35 files)
+min_cross_file_references = 25               # measured 27
+
+[[repo.fact]]
+kind = "call_sites"
+path = "src/flask/helpers.py"
+name = "get_debug_flag"
+min = 3
+why = "`from .helpers import get_debug_flag`, then called once in app.py and twice in cli.py."
+
+[[repo.fact]]
+kind = "resolution"
+path = "src/flask/app.py"
+fully_resolved = false
+reason = "namespace_import"
+why = "`from . import json` binds a module; calls arrive as `json.dumps()`, which v1 does not follow."
+
+[[repo.fact]]
+kind = "resolution"
+path = "src/flask/helpers.py"
+fully_resolved = true
+why = "Every import is a named import from flask's own modules or from the standard library."
+
+[[repo]]
+name = "starlette"
+url = "https://github.com/encode/starlette"
+commit = "3b1f01ec1e1900837158b08651377a41d25e9817"
+license = "BSD-3-Clause"
+shape = "flat Python package"
+
+[repo.expect]
+max_parse_error_share = { python = 0.005 }  # measured 0.0
+min_units = 420                              # measured 447
+min_fully_resolved_share = 0.9               # measured 0.958 (46 of 48)
+min_cross_file_references = 35               # measured 38
+
+[[repo.fact]]
+kind = "call_sites"
+path = "starlette/_utils.py"
+name = "is_async_callable"
+min = 6
+why = "Imported by name and called in seven modules, including authentication.py and routing.py."
+
+[[repo]]
+name = "hatch"
+url = "https://github.com/pypa/hatch"
+commit = "b87f3f97ab21a9dc6214ff3dd91adf6e2c2b29bb"
+license = "MIT"
+shape = "Python monorepo, two src-layout roots"
+
+[repo.expect]
+max_parse_error_share = { python = 0.005 }  # measured 0.0
+min_units = 760                              # measured 809
+min_fully_resolved_share = 0.9               # measured 0.942
+min_cross_file_references = 120              # measured 140
+
+[[repo.fact]]
+kind = "call_sites"
+path = "backend/src/hatchling/dep/core.py"
+name = "dependencies_in_sync"
+min = 2
+why = "Defined under the backend/src root, imported from the src root (`from hatchling.dep.core import dependencies_in_sync` in src/hatch/cli/application.py). The cross-root case."
+
+[[repo.fact]]
+kind = "scanned"
+path = "src/hatch/cli/build/__init__.py"
+scanned = true
+why = "hatch's `build` command: a Python package (it has __init__.py) under the source root."
+known_gap = "SKIP_DIRS drops every directory named `build`, even a Python package, so the module is never read and imports of it read as missing_target."
+
+[[repo.fact]]
+kind = "scanned"
+path = "src/hatch/venv/core.py"
+scanned = true
+why = "hatch's virtualenv management code, in a package named `venv`."
+known_gap = "SKIP_DIRS drops every directory named `venv`, even a Python package."
+
+[[repo.fact]]
+kind = "scanned"
+path = "src/hatch/cli/test/core.py"
+scanned = true
+why = "hatch's `test` command: application code, not a test."
+known_gap = "is_test_path reads any directory named `test` as test code."
+
+[[repo]]
+name = "excalidraw"
+url = "https://github.com/excalidraw/excalidraw"
+commit = "548eff0c3dedbee7a1839f66940098e65d9446a2"
+license = "MIT"
+shape = "React/TSX monorepo"
+
+[repo.expect]
+# typescript 0.201 and tsx 0.088 are high, and known: a class or object-literal method read
+# outside its class does not parse (`public destroy(): void {`, `[actions.X](state) {`). The
+# fix is to parse methods inside a wrapper; tighten these when it lands. Before the TSX grammar
+# fix, tsx here was 0.40.
+max_parse_error_share = { typescript = 0.22, tsx = 0.10, javascript = 0.06 }
+min_units = 3500                    # measured 3761
+min_fully_resolved_share = 0.18     # measured 0.270; 0.211 once PR #7 records default imports
+min_cross_file_references = 2400    # measured 2661
+
+[[repo.fact]]
+kind = "call_sites"
+path = "packages/excalidraw/i18n.ts"
+name = "t"
+min = 80
+why = "`import { t } from \"../i18n\"` across the actions and components: 660 call sites in 91 files measured."
+
+[[repo.fact]]
+kind = "call_sites"
+path = "packages/excalidraw/polyfill.ts"
+name = "polyfill"
+caller = "packages/excalidraw/index.tsx"
+min = 1
+why = "`const polyfill = () => {...}; export default polyfill;`, then `import polyfill from \"./polyfill\"; polyfill();` in index.tsx."
+known_gap = "Default imports are never recorded. Fixed by PR #7."
+
+[[repo.fact]]
+kind = "call_sites"
+path = "packages/excalidraw/scene/normalize.ts"
+name = "getNormalizedZoom"
+caller = "packages/excalidraw/actions/actionCanvas.tsx"
+min = 2
+why = "`import { getNormalizedZoom } from \"../scene\"`, re-exported by the scene/index.ts barrel, then called twice (zoom in, zoom out). Other files import it directly, so the caller is named."
+known_gap = "Imports are not followed through barrel re-exports. Fixed by PR #7."
+
+[[repo]]
+name = "express"
+url = "https://github.com/expressjs/express"
+commit = "cd7d4397c398a3f3ecadeaf9ef6ac1377bd414c4"
+license = "MIT"
+shape = "CommonJS library"
+
+[repo.expect]
+max_parse_error_share = { javascript = 0.02 }  # measured 0.0
+min_units = 100                                 # measured 110
+# Cross-file references are 0 by design: CommonJS calls go through the required module
+# (`app.handle()`), which is a namespace import, not a bare-name call. No floor to set.
+
+[[repo.fact]]
+kind = "resolution"
+path = "lib/express.js"
+fully_resolved = false
+reason = "namespace_import"
+why = "`require('./application')` binds a repo module; its calls are member calls we cannot see."
+
+[[repo.fact]]
+kind = "resolution"
+path = "examples/auth/index.js"
+fully_resolved = false
+reason = "namespace_import"
+why = "`require('../..')` is the repository root's index.js: a namespace import of repo code."
+known_gap = "A directory specifier that normalizes to the repository root resolves to nothing (missing_target)."
+
+[[repo.fact]]
+kind = "resolution"
+path = "lib/utils.js"
+fully_resolved = true
+why = "Its only imports are npm packages listed in package.json (`require('content-type')` and the like)."
+known_gap = "A bare package name with no slash is read as a possible tsconfig path alias. Telling them apart needs package.json dependencies."
+
+[[repo.fact]]
+kind = "scanned"
+path = "test/app.js"
+scanned = false
+why = "Test code is excluded by default; parallel test cases repeat on purpose."
+
+[[repo]]
+name = "superset"
+url = "https://github.com/apache/superset"
+commit = "d30affc6e17bc5227439f8828f724ade7fb25e9f"
+license = "Apache-2.0"
+shape = "Python + React/TSX, ~950k lines"
+slow = true
+
+[repo.expect]
+# The scale case. 84 s and 18,982 functions on an M1 Pro; scan time is reported, not bounded,
+# because it depends on the machine. The candidate budget is reached here (truncated), and
+# 1,179 functions sit in oversized buckets: both show in the report's coverage section.
+max_parse_error_share = { python = 0.005, tsx = 0.03, typescript = 0.26, javascript = 0.14 }
+min_units = 18000                   # measured 18982
+min_fully_resolved_share = 0.42     # measured 0.459
+min_cross_file_references = 6000    # measured 6457
+
+[[repo.fact]]
+kind = "call_sites"
+path = "superset/utils/core.py"
+name = "get_user_id"
+caller = "superset/charts/data/api.py"
+min = 2
+why = "Imported by name in a parenthesized `from superset.utils.core import (...)` and called twice in charts/data/api.py."
