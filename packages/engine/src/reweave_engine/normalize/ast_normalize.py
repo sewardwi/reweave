@@ -25,6 +25,7 @@ only on position, while preserving the data-flow shape that tells those two comp
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass
 from typing import Final
 
 from tree_sitter import Node
@@ -130,14 +131,24 @@ def normalize_node(
     return out
 
 
-def normalize_source(
+@dataclass(frozen=True, slots=True)
+class NormalizedUnit:
+    tokens: list[str]
+    parse_error: bool
+    """The snippet's syntax tree contains an ERROR or MISSING node. Its tokens still compare, but
+    on a partial tree, so its similarity scores are less trustworthy. A grammar chosen wrongly
+    shows up here first: `.tsx` parsed as plain TypeScript put 44% of one repository's
+    functions in this state, and no test noticed."""
+
+
+def normalize_unit(
     source: str,
     language: Language,
     *,
     tsx: bool = False,
     indexed: bool = True,
-) -> list[str]:
-    """Normalize a standalone snippet.
+) -> NormalizedUnit:
+    """Normalize a standalone snippet, and say whether it parsed cleanly.
 
     Snippets extracted mid-file (a method without its class) may not parse as a whole module;
     tree-sitter is error-tolerant and produces ERROR nodes rather than raising, which normalize
@@ -145,8 +156,19 @@ def normalize_source(
     """
     parser = get_parser(language, tsx=tsx)
     data = source.encode("utf-8")
-    tree = parser.parse(data)
-    return normalize_node(tree.root_node, data, indexed=indexed)
+    root = parser.parse(data).root_node
+    return NormalizedUnit(normalize_node(root, data, indexed=indexed), root.has_error)
+
+
+def normalize_source(
+    source: str,
+    language: Language,
+    *,
+    tsx: bool = False,
+    indexed: bool = True,
+) -> list[str]:
+    """The normalized tokens of a standalone snippet (see `normalize_unit`)."""
+    return normalize_unit(source, language, tsx=tsx, indexed=indexed).tokens
 
 
 def structural_hash(tokens: list[str]) -> str:

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import os
 import time
+from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -26,7 +28,7 @@ from reweave_engine.fingerprint import (
     signature,
 )
 from reweave_engine.git import run_git
-from reweave_engine.normalize import normalize_source, shingles
+from reweave_engine.normalize import normalize_unit, shingles
 from reweave_engine.parsing import (
     DEFAULT_MIN_LINES,
     ExtractedUnit,
@@ -163,27 +165,34 @@ def _to_ref(unit: object) -> UnitRef:
     )
 
 
+def grammar_key(unit: ExtractedUnit) -> str:
+    """The grammar a unit is parsed with, as reported: its language, or `tsx` for `.tsx` files."""
+    return "tsx" if is_tsx_path(unit.unit.path) else unit.unit.language.value
+
+
+@dataclass(frozen=True, slots=True)
+class Detection:
+    findings: list[Finding]
+    """The surfaceable findings."""
+    candidates: CandidateSet
+    """Whose counts describe what was and was not compared."""
+    parse_errors: list[bool]
+    """Per unit, in input order: did its standalone parse contain an error?"""
+
+
 def detect_duplicates(
     units: list[ExtractedUnit],
     *,
     detector: PairDetector | None = None,
     budget: int = DEFAULT_CANDIDATE_BUDGET,
-) -> tuple[list[Finding], CandidateSet]:
-    """Run candidate generation and judging.
-
-    Returns the surfaceable findings and the candidate set, whose counts describe what was and
-    was not compared.
-    """
+) -> Detection:
+    """Run candidate generation and judging."""
     active = detector or AstStructuralDetector()
-    signatures = [
-        signature(
-            shingles(
-                normalize_source(unit.text, unit.unit.language, tsx=is_tsx_path(unit.unit.path)),
-                4,
-            )
-        )
+    normalized = [
+        normalize_unit(unit.text, unit.unit.language, tsx=is_tsx_path(unit.unit.path))
         for unit in units
     ]
+    signatures = [signature(shingles(item.tokens, 4)) for item in normalized]
     candidates = generate_candidates(signatures, budget=budget)
 
     findings: list[Finding] = []
@@ -193,7 +202,7 @@ def detect_duplicates(
         if finding.is_surfaceable:
             findings.append(finding)
 
-    return findings, candidates
+    return Detection(findings, candidates, [item.parse_error for item in normalized])
 
 
 def scan(
@@ -217,7 +226,13 @@ def scan(
         units.extend(extract_units(source, path, min_lines=min_lines))
 
     active = detector or AstStructuralDetector()
-    findings, candidates = detect_duplicates(units, detector=active, budget=budget)
+    detection = detect_duplicates(units, detector=active, budget=budget)
+    findings, candidates = detection.findings, detection.candidates
+    units_by_language: Counter[str] = Counter()
+    parse_errors_by_language: Counter[str] = Counter()
+    for unit, parse_error in zip(units, detection.parse_errors, strict=True):
+        units_by_language[grammar_key(unit)] += 1
+        parse_errors_by_language[grammar_key(unit)] += parse_error
 
     graph = build_symbol_graph(files)
 
@@ -281,6 +296,10 @@ def scan(
             )
         },
         churn_available=churn_available,
+        units_by_language=dict(sorted(units_by_language.items())),
+        unit_parse_errors_by_language={
+            language: count for language, count in sorted(parse_errors_by_language.items()) if count
+        },
     )
 
     return AuditReport(

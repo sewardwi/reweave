@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Final
 
 SCHEMA_VERSION = "reweave.audit/v2"
 
@@ -83,6 +83,20 @@ class ClusterReport:
         return self.edge_density >= 1.0
 
 
+#: The share of a language's functions failing to parse on their own above which a report says
+#: so. Measured healthy baselines are 0% for Python and 1.0% for superset's TSX, and the TSX
+#: grammar bug put one repository at 44%. Below the line is the stray construct a grammar lags
+#: behind; above it, something systematic is degrading the comparison.
+PARSE_ERROR_NOTE_SHARE: Final[float] = 0.02
+
+LANGUAGE_NAMES: Final[dict[str, str]] = {
+    "python": "Python",
+    "typescript": "TypeScript",
+    "javascript": "JavaScript",
+    "tsx": "TSX",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Coverage:
     """What the scan actually looked at — the honesty section of the report."""
@@ -100,6 +114,27 @@ class Coverage:
     """LSH buckets too large to enumerate pair by pair, and so skipped."""
     units_in_oversized_buckets: int = 0
     """Functions that sat in a skipped bucket; some of their matches may be missing."""
+    units_by_language: dict[str, int] = field(default_factory=dict[str, int])
+    """Extracted functions per grammar. `tsx` is its own key: it is parsed with its own grammar,
+    and the one time that went wrong it was invisible inside a pooled TypeScript figure."""
+    unit_parse_errors_by_language: dict[str, int] = field(default_factory=dict[str, int])
+    """Functions whose standalone syntax tree contained an error, per grammar. Their similarity
+    is measured on a partial tree. Languages with none are omitted."""
+
+    def parse_error_share(self, language: str) -> float:
+        units = self.units_by_language.get(language, 0)
+        return self.unit_parse_errors_by_language.get(language, 0) / units if units else 0.0
+
+    def parse_error_summary(self) -> str | None:
+        """`TypeScript 348 of 2,101 (17%), TSX 96 of 1,095 (9%)` for every language over
+        `PARSE_ERROR_NOTE_SHARE`, or None when none is."""
+        parts = [
+            f"{LANGUAGE_NAMES.get(language, language)} {errors:,} of "
+            f"{self.units_by_language[language]:,} ({round(100 * share)}%)"
+            for language, errors in self.unit_parse_errors_by_language.items()
+            if (share := self.parse_error_share(language)) >= PARSE_ERROR_NOTE_SHARE
+        ]
+        return ", ".join(parts) or None
 
     @property
     def resolution_percent(self) -> int:

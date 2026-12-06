@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import textwrap
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -117,6 +118,14 @@ def _incomplete_notes(coverage: Coverage) -> list[str]:
             "  pair. Matches among them may be missing from this report.",
             "",
         ]
+    parse_errors = coverage.parse_error_summary()
+    if parse_errors:
+        text = (
+            "Note: some functions did not parse cleanly when read on their own: "
+            f"{parse_errors}. Their similarity rests on a partial syntax tree, so matches "
+            "among them may be missed or overstated."
+        )
+        notes += [*textwrap.wrap(text, width=88, initial_indent="  ", subsequent_indent="  "), ""]
     return notes
 
 

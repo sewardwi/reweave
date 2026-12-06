@@ -8,6 +8,10 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- The report's coverage section counts functions per grammar and how many of them did not
+  parse cleanly on their own (`units_by_language`, `unit_parse_errors_by_language`; additive,
+  schema stays `reweave.audit/v2`). The CLI and HTML report say so when a grammar passes 2%.
+  That is the number the TSX grammar bug would have moved, from about 1% to 44%.
 - tree-sitter parsing for Python, JavaScript, TypeScript and TSX; function/method extraction
   with spans and sha256 content hashes (`parsing/`).
 - AST normalization — alpha-renamed identifiers, erased literals, operators preserved —
