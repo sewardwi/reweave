@@ -13,6 +13,7 @@ from reweave_engine.resolve.graph import (
 from reweave_engine.resolve.imports import (
     FileImports,
     ImportedName,
+    ModuleExports,
     Unresolved,
     UnresolvedReason,
     extract_imports,
@@ -23,6 +24,7 @@ __all__ = [
     "Definition",
     "FileImports",
     "ImportedName",
+    "ModuleExports",
     "Reference",
     "SymbolGraph",
     "Unresolved",
