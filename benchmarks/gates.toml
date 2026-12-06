@@ -55,6 +55,12 @@
 # precision at 0.38 recall. Precision is stage 3's job. Expect these gates to move again, and
 # substantially, when the adjudicator lands.
 
+# Corpus v1.3 (301 pairs: v1.2 plus 91 mined, and four TSX labels corrected) fails both precision
+# gates for the unchanged detector, train: core 0.506 / 0.580 (176 pairs), tsx 0.077 / 0.500
+# (32 pairs, 2 positives). The gate values and corpus_version below are deliberately unchanged
+# pending ADR-0020. It proposes gating mined code as its own segment and re-setting tsx on the
+# corrected labels. Neither is applied here.
+
 corpus_version = "v1.2"
 
 [gate.core]

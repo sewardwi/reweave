@@ -23,6 +23,7 @@ Decisions D1–D17 from `docs/PLAN.md` §3, seeded in Phase 0.
 | [ADR-0017](ADR-0017-named-measurements.md) | Every number we display names its computation |
 | [ADR-0018](ADR-0018-corpus-v1-and-gate-recalibration.md) | Corpus v1, and why the benchmark gates moved down |
 | [ADR-0019](ADR-0019-corpus-v1.2-tsx-and-segment-gates.md) | Corpus v1.2 adds React/TSX, gated per segment |
+| [ADR-0020](ADR-0020-corpus-v1.3-mined-remainder-and-tsx-corrections.md) | Corpus v1.3 adds the mined remainder and corrects four TSX labels (proposed) |
 
 To change a decision: write a new ADR with context, options, trade-offs, and
 consequences, reference the one it supersedes, and stop for review. Never deviate silently.

@@ -64,6 +64,12 @@ done" below before reading any number here as a product claim.
   `tsx` at a new **0.14 / 0.45**. The whole-corpus score is printed and gates nothing.
   `run_bench.py` rejects a `gates.toml` that leaves a segment ungated and fails an empty segment;
   `reports/bench.json` gains `corpus_version` and `segments`.
+- **Corpus v1.3, proposed (ADR-0020): 210 → 301 pairs.** Adds 91 mined pairs from httpx, click,
+  date-fns and axios: the unlabeled remainder of the v1 mining run. Their spans are re-anchored
+  to tree-sitter units, and two exact repeats were dropped. Four TSX labels are corrected from
+  duplicate to not duplicate after a blind second labeling pass, taking TSX duplicates from 7 to
+  3. Gate values are unchanged, so the bench fails both precision gates until ADR-0020's two
+  decisions are made. The labels are Claude's, double-checked by a second blind Claude pass.
 - The CLI's documented example writes its report outside the scanned tree, and `audit.json` /
   `audit.html` are gitignored. A report embeds verbatim excerpts of whatever was scanned.
 - **Report wording now claims only what stage 1 checked** *(user-visible copy — flagged for
@@ -157,6 +163,14 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
+- Corpus v1.3, train split (208 pairs), unchanged `ast_structural_v1`: `core` 0.614 / 0.556 →
+  **0.506 / 0.580** (40 TP / 39 FP / 29 FN / 68 TN). `tsx` 0.154 / 0.500 → **0.077 / 0.500**
+  (1 / 12 / 1 / 18; 2 positives after the corrections). By provenance: authored pairs 0.659 /
+  0.509, mined pairs 0.314 / 0.917, the 58 new train pairs alone 0.227 / 0.833. The new false
+  positives differ only in docstrings, strings or module-level tables, which normalization
+  erases. Label agreement with the blind pass: Q1 93/93 and Q2 92/93 on the new candidates. On
+  TSX, Q1 disagreed on 4/48, all drafted positives, and all four were corrected. Holdout (93
+  pairs) not scored.
 - Realism suite, first run (main at `146f2a8`): 36 pass, 7 known gaps, 0 failing. **Plain
   TypeScript functions fail to parse on their own at 20% (excalidraw) and 24% (superset)**,
   against 0% for Python. A class or object-literal method read outside its class does not
@@ -238,7 +252,8 @@ done" below before reading any number here as a product claim.
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
-- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision is 0.614.
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.3
+  is 0.659 on authored pairs, 0.314 on mined code and 0.077 on mined TSX.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will
