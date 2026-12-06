@@ -29,13 +29,38 @@
 # not being raised to track v1.1 yet, because ratcheting a gate is a product decision and this
 # commit is a record correction. Raise them when that decision is made.
 #
+# Corpus v1.2 (210 pairs; v1.1 plus 48 mined from React/TSX code) broke the single precision gate
+# for the unchanged detector as well as the TSX-fixed one (0.545 and 0.529 against 0.57, train).
+# ADR-0019 weighed lowering the gate and rejected it: the drop came entirely from the new TSX
+# pairs, and lowering one number would have weakened the gate on the code it already measured
+# well. The gates are now PER SEGMENT (segments are defined in run_bench.py; they partition the
+# corpus). The whole-corpus score is still printed and gates nothing.
+#
+#   core = every pair with no .tsx side. Today this is exactly corpus v1.1, so its gate values
+#          carry over UNCHANGED from the single gate above, still below the v1.1 measurement.
+#   tsx  = every pair with a .tsx side. New. Measured on v1.2 train (32 pairs, 4 positives):
+#
+#            ast_structural_v1, before the TSX grammar fix   precision 0.111  recall 0.250
+#            ast_structural_v1, after                        precision 0.154  recall 0.500
+#                                                            (2 TP / 11 FP / 2 FN / 17 TN)
+#
+#          The gate sits just below "after", and with 4 positives the arithmetic is coarse, so it
+#          is written out: precision 0.14 tolerates exactly one more false positive at 2 TP
+#          (2/14 = 0.143, 2/15 = 0.133); recall 0.45 requires at least 2 of the 4 positives.
+#          It is a regression alarm on the code customers write, not a claim about its quality.
+#          A precision of 0.15 on React look-alikes is stage 1's real number there (ADR-0019).
+
 # The quality bar is Phase 1's exit criteria: precision >= 0.90 at recall >= 0.50 on the holdout.
 # Stage 1 alone cannot reach it and is not expected to — a threshold sweep tops out around 0.76
 # precision at 0.38 recall. Precision is stage 3's job. Expect these gates to move again, and
 # substantially, when the adjudicator lands.
 
-corpus_version = "v1.1"
+corpus_version = "v1.2"
 
-[gate]
+[gate.core]
 min_precision = 0.57
 min_recall = 0.47
+
+[gate.tsx]
+min_precision = 0.14
+min_recall = 0.45

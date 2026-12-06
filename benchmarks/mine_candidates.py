@@ -8,13 +8,14 @@ It does the cheap part (finding plausible pairs) and refuses to do the expensive
 Output goes to ``benchmarks/inbox/`` as unlabeled candidates, never straight into ``corpus/``.
 An unlabeled record is not evidence, and the corpus must never contain one.
 
-Function extraction here is regex-based, which is crude and will miss things. That is acceptable
-for *candidate generation* — a missed candidate costs us one corpus entry — and is replaced by
-tree-sitter in Phase 1. Do not reuse this for anything a customer sees.
+Functions are extracted with the engine's own tree-sitter extractor, so a mined span is exactly
+the unit the scanner would produce — including React components, which the old regex split at
+the wrong lines or missed outright (`export default function`, multi-line arrow signatures).
 
 Usage:
     python benchmarks/mine_candidates.py ~/src/some-oss-repo \\
-        --repo https://github.com/owner/name --commit a1b2c3d --license MIT --limit 40
+        --repo https://github.com/owner/name --commit a1b2c3d --license MIT --limit 40 \\
+        [--ext .tsx] [--within src/components]
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Final
 
 from reweave_engine.baseline import structural_similarity
+from reweave_engine.parsing import extract_units
 from reweave_engine.paths import is_test_path
 
 INBOX_ROOT = Path(__file__).parent / "inbox"
@@ -74,49 +76,41 @@ class Chunk:
 
 
 def extract_chunks(path: Path, root: Path, language: str) -> list[Chunk]:
-    """Split a file into function-ish blocks by indentation/brace heuristics."""
+    """The file's named functions and methods, as the scanner would extract them."""
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-
-    starts: list[int] = []
-    for i, line in enumerate(lines):
-        stripped = line.lstrip()
-        is_def = stripped.startswith(("def ", "async def ", "function ", "export function "))
-        is_arrow = "=>" in stripped and stripped.startswith(("const ", "export const "))
-        if is_def or is_arrow:
-            starts.append(i)
-
-    chunks: list[Chunk] = []
-    for idx, start in enumerate(starts):
-        end = starts[idx + 1] - 1 if idx + 1 < len(starts) else len(lines) - 1
-        if end - start + 1 < MIN_LINES:
-            continue
-        body = "\n".join(lines[start : end + 1])
-        name = lines[start].strip()[:60]
-        chunks.append(
-            Chunk(
-                path=str(path.relative_to(root)),
-                name=name,
-                start_line=start + 1,
-                end_line=end + 1,
-                language=language,
-                text=body,
-            )
+    relative = path.relative_to(root).as_posix()
+    return [
+        Chunk(
+            path=relative,
+            name=found.unit.name,
+            start_line=found.unit.span.start_line,
+            end_line=found.unit.span.end_line,
+            language=language,
+            text=found.text,
         )
-    return chunks
+        for found in extract_units(source, relative, min_lines=MIN_LINES)
+    ]
 
 
-def collect(root: Path, include_tests: bool) -> list[Chunk]:
+def collect(
+    root: Path,
+    include_tests: bool,
+    extensions: frozenset[str] | None = None,
+    within: tuple[str, ...] = (),
+) -> list[Chunk]:
     chunks: list[Chunk] = []
-    for path in root.rglob("*"):
+    for path in sorted(root.rglob("*")):
         if not path.is_file() or any(part in SKIP_DIRS for part in path.parts):
             continue
         language = EXTENSIONS.get(path.suffix)
-        if not language:
+        if not language or (extensions is not None and path.suffix not in extensions):
             continue
-        relative = str(path.relative_to(root))
+        relative = path.relative_to(root).as_posix()
+        if within and not any(relative.startswith(prefix.rstrip("/") + "/") for prefix in within):
+            continue
         if not include_tests and is_test_path(relative):
             continue
         chunks.extend(extract_chunks(path, root, language))
@@ -189,6 +183,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=50, help="max candidates to emit")
     parser.add_argument("--out", type=Path, help="output path (default: inbox/<repo>.jsonl)")
     parser.add_argument(
+        "--ext",
+        action="append",
+        help="only mine files with this extension (repeatable), e.g. --ext .tsx",
+    )
+    parser.add_argument(
+        "--within",
+        action="append",
+        default=[],
+        help="only mine under this checkout-relative directory (repeatable); pointer paths stay "
+        "relative to the checkout root",
+    )
+    parser.add_argument(
         "--include-tests",
         action="store_true",
         help="mine test files too (off by default: tests are a population we would never "
@@ -197,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root: Path = args.path.expanduser().resolve()
-    chunks = collect(root, include_tests=args.include_tests)
+    extensions = frozenset(args.ext) if args.ext else None
+    chunks = collect(root, args.include_tests, extensions, tuple(args.within))
     print(f"extracted {len(chunks)} chunks from {root}")
 
     scored: list[tuple[float, Chunk, Chunk]] = []
