@@ -64,6 +64,21 @@ done" below before reading any number here as a product claim.
   `tsx` at a new **0.14 / 0.45**. The whole-corpus score is printed and gates nothing.
   `run_bench.py` rejects a `gates.toml` that leaves a segment ungated and fails an empty segment;
   `reports/bench.json` gains `corpus_version` and `segments`.
+- **Corpus v1.3 (ADR-0020): 210 → 300 pairs, gated by provenance.**
+  - Adds 91 mined pairs from httpx, click, date-fns and axios, the unlabeled remainder of the v1
+    mining run.
+  - Re-cuts every mined span to end where the function the scanner reads ends. 31 of
+    `mined_v1`'s 82 sides carried trailing code. `date-fns-009` is dropped: overload signatures
+    are not units.
+  - Corrects five labels after blind second labeling passes: four TSX near-copies to not
+    duplicate, and `click-002` to leave alone.
+  - Splits are now assigned by function: pairs that share code share a split, and `label.py`
+    assigns new pairs that way. 16 groups had code in both splits, two of them already on main.
+  - `core` is replaced by `authored` (unchanged 0.57 / 0.47) and `mined` (new, 0.39 / 0.90),
+    because precision tracks the share of duplicates and the two populations differ fourfold.
+  - `tsx` is re-set 0.14 → 0.07, since 0.14 was set on two wrong labels. Both lowered numbers are
+    stage-1 floors, approved by the owner, which stages 2 and 3 must raise.
+  - The labels are Claude's, checked by a blind second Claude pass.
 - The CLI's documented example writes its report outside the scanned tree, and `audit.json` /
   `audit.html` are gitignored. A report embeds verbatim excerpts of whatever was scanned.
 - **Report wording now claims only what stage 1 checked** *(user-visible copy — flagged for
@@ -157,6 +172,20 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
+- **Corpus v1.3, train split (199 pairs), unchanged `ast_structural_v1`:**
+  - `authored` **0.659 / 0.509** (29 TP / 15 FP / 28 FN / 15 TN).
+  - `mined` **0.407 / 0.917** (11 / 16 / 1 / 52).
+  - `tsx` **0.077 / 0.500** (1 / 12 / 1 / 18).
+- Before the split change, the unchanged detector failed v1.2's gates on the new corpus: `core`
+  0.506 against 0.57, `tsx` 0.077 against 0.14.
+- **Stage 1 is not worse on real code; the share of duplicates is.** On mined pairs it catches
+  11 of 12 duplicates and wrongly flags 24% of non-duplicates. On authored pairs it catches 51%
+  and wrongly flags 50%. Precision is lower on mined code only because 15% of those pairs are
+  duplicates, against 66% of authored ones.
+- `mined` was 0.314 on the per-pair split. The regrouping moved 10 false positives to the
+  holdout and 2 back, so the two numbers measure different train sets.
+- Label agreement with the blind passes, on duplicate vs not: 93/93 on the new candidates, 41/41
+  on re-cut `mined_v1`, 44/48 on TSX (all four corrected). Holdout (101 pairs) not scored.
 - Realism suite, first run (main at `146f2a8`): 36 pass, 7 known gaps, 0 failing. **Plain
   TypeScript functions fail to parse on their own at 20% (excalidraw) and 24% (superset)**,
   against 0% for Python. A class or object-literal method read outside its class does not
@@ -238,7 +267,9 @@ done" below before reading any number here as a product claim.
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
-- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision is 0.614.
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.3
+  is 0.659 on authored pairs, 0.407 on mined code and 0.077 on mined TSX. The v1.3 gates are
+  stage-1 floors (ADR-0020); each later stage must raise them.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will

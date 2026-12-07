@@ -225,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         for rank, (similarity, left, right) in enumerate(selected):
             record = {
                 "pair_id": f"mined-{out.stem}-{rank:03d}",
-                "split": "train",
+                "split": "train",  # placeholder: label.py assigns it (assign_split)
                 "language": left.language,
                 "label": None,  # ← the human fills this in
                 "should_consolidate": None,

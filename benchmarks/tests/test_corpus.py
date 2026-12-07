@@ -7,9 +7,9 @@ on every PR alongside everything else.
 
 from __future__ import annotations
 
-import hashlib
 from collections import Counter
 
+import pytest
 from corpus_schema import (
     Advisability,
     InlineSource,
@@ -17,22 +17,19 @@ from corpus_schema import (
     PairLabel,
     PointerSource,
     Split,
+    assign_split,
+    code_components,
+    hashed_split,
     load_corpus,
-    resolve_text,
 )
+
+from reweave_shared import Language
 
 CORPUS = load_corpus()
 
 #: The plan's floor (PLAN.md Phase 0). Reached in corpus v1; this is now a regression guard
 #: rather than a to-do, and it may only ever be raised.
 PLANNED_MINIMUM = 150
-
-
-def _fingerprint(pair: LabeledPair) -> tuple[str, str]:
-    texts = sorted(
-        hashlib.sha256(resolve_text(side).encode()).hexdigest() for side in (pair.left, pair.right)
-    )
-    return (texts[0], texts[1])
 
 
 class TestIntegrity:
@@ -43,11 +40,19 @@ class TestIntegrity:
         counts = Counter(p.pair_id for p in CORPUS)
         assert [pid for pid, n in counts.items() if n > 1] == []
 
-    def test_no_pair_leaks_across_splits(self) -> None:
-        """The holdout is worthless if the same code appears in train under another id."""
-        train = {_fingerprint(p) for p in CORPUS if p.split is Split.TRAIN}
-        holdout = {_fingerprint(p) for p in CORPUS if p.split is Split.HOLDOUT}
-        assert train & holdout == set()
+    def test_no_code_appears_in_both_splits(self) -> None:
+        """The holdout is worthless if code it scores was tuned on in train (ADR-0020).
+
+        Checked per function, not per pair: one function paired once in each split leaks as
+        surely as a repeated pair. `code_components` says what counts as the same code and how
+        a new pair's split is chosen.
+        """
+        mixed = [
+            sorted(p.pair_id for p in group)
+            for group in code_components(CORPUS)
+            if len({p.split for p in group}) > 1
+        ]
+        assert mixed == []
 
     def test_both_splits_are_populated(self) -> None:
         by_split = Counter(p.split for p in CORPUS)
@@ -57,6 +62,44 @@ class TestIntegrity:
     def test_holdout_is_a_meaningful_fraction(self) -> None:
         holdout = sum(1 for p in CORPUS if p.split is Split.HOLDOUT)
         assert 0.15 <= holdout / len(CORPUS) <= 0.40
+
+
+def _pair(pair_id: str, split: Split, left: str, right: str) -> LabeledPair:
+    return LabeledPair(
+        pair_id=pair_id,
+        split=split,
+        language=Language.PYTHON,
+        label=PairLabel.NOT_DUPLICATE,
+        left=InlineSource(name="l", text=left),
+        right=InlineSource(name="r", text=right),
+    )
+
+
+class TestAssignSplit:
+    """A new pair follows its code into a split (ADR-0020)."""
+
+    TRAIN_PAIR = _pair("a", Split.TRAIN, "def f():\n    return 1", "def g():\n    return 2")
+    HOLDOUT_PAIR = _pair("b", Split.HOLDOUT, "def h():\n    return 3", "def k():\n    return 4")
+
+    def test_code_already_in_train_pulls_the_pair_into_train(self) -> None:
+        new = _pair("new-0", Split.HOLDOUT, "def f():\n    return 1", "def z():\n    return 9")
+        assert assign_split(new, [self.TRAIN_PAIR, self.HOLDOUT_PAIR]) is Split.TRAIN
+
+    def test_code_already_in_the_holdout_pulls_the_pair_into_it(self) -> None:
+        new = _pair("new-1", Split.TRAIN, "def z():\n    return 9", "def k():   return 4")
+        assert assign_split(new, [self.TRAIN_PAIR, self.HOLDOUT_PAIR]) is Split.HOLDOUT
+
+    def test_new_code_takes_the_hashed_split(self) -> None:
+        for pair_id in ("new-0", "new-1"):
+            new = _pair(pair_id, Split.TRAIN, "def y():\n    return 8", "def z():\n    return 9")
+            assert assign_split(new, [self.TRAIN_PAIR]) is hashed_split(pair_id)
+        assert hashed_split("new-0") is Split.HOLDOUT
+        assert hashed_split("new-1") is Split.TRAIN
+
+    def test_code_in_both_splits_is_refused(self) -> None:
+        new = _pair("new-2", Split.TRAIN, "def f():\n    return 1", "def k():\n    return 4")
+        with pytest.raises(ValueError, match="both splits"):
+            assign_split(new, [self.TRAIN_PAIR, self.HOLDOUT_PAIR])
 
 
 class TestBalance:
