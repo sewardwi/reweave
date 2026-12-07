@@ -79,11 +79,25 @@ class TestIsTestPath:
         assert is_test_path("src/money_test.go")
         assert is_test_path("conftest.py")
 
+    def test_recognises_bare_test_modules(self) -> None:
+        """date-fns keeps one `test.ts` beside each function's `index.ts`."""
+        assert is_test_path("src/addDays/test.ts")
+        assert is_test_path("src/locale/en-US/tests.ts")
+        assert is_test_path("scripts/test.js")
+        assert is_test_path("polls/tests.py")
+
     def test_leaves_production_code_alone(self) -> None:
         assert not is_test_path("src/click/core.py")
         assert not is_test_path("httpx/_client.py")
         assert not is_test_path("src/latest.py")
         assert not is_test_path("src/protest/manifest.py")
+        assert not is_test_path("src/addDays/index.ts")
+        assert not is_test_path("src/contest.ts")
+
+    def test_a_bare_python_test_module_is_application_code(self) -> None:
+        """hatch's `test` environment and superset's `test` command, both measured."""
+        assert not is_test_path("src/hatch/env/internal/test.py")
+        assert not is_test_path("superset/cli/test.py")
 
 
 class TestScanExcludesTests:

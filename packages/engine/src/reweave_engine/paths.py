@@ -34,6 +34,20 @@ TEST_MARKERS: Final[tuple[str, ...]] = (
     ".spec.",
 )
 
+#: Whole file names that are test code. Some projects keep a bare `test.ts` beside each module
+#: (date-fns has 275 at a0a3922, none matched by a marker above). Python's bare `test.py` is
+#: deliberately absent: hatch (`env/internal/test.py`) and superset (`cli/test.py`) both use it
+#: for application code, the `test` environment and the `test` command. `tests.py` is Django's
+#: convention for an app's tests.
+TEST_FILENAMES: Final[frozenset[str]] = frozenset(
+    {
+        f"{stem}.{ext}"
+        for stem in ("test", "tests")
+        for ext in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs")
+    }
+    | {"tests.py"}
+)
+
 
 def is_test_path(path: str | Path) -> bool:
     """True when a path looks like test code.
@@ -43,4 +57,6 @@ def is_test_path(path: str | Path) -> bool:
     recommendation.
     """
     normalized = "/" + str(path).replace("\\", "/").lstrip("/")
+    if normalized.rsplit("/", 1)[-1] in TEST_FILENAMES:
+        return True
     return any(marker in normalized for marker in TEST_MARKERS)
