@@ -2,8 +2,7 @@
 #
 # These are a ratchet: they may go up, never down. Lowering a gate to make a red build green is
 # the one move that quietly ends the eval discipline, so it requires an ADR explaining why the
-# gate was wrong in the first place. See docs/adr/ADR-0018 for the first (and so far only) time
-# that rule bound.
+# gate was wrong in the first place. ADR-0018 and ADR-0020 are the times that rule bound.
 #
 # A gate value is meaningless without a corpus version. These are a regression ratchet on a FIXED
 # corpus: when the corpus changes, re-measure the unchanged detector, recalibrate in the same
@@ -55,18 +54,43 @@
 # precision at 0.38 recall. Precision is stage 3's job. Expect these gates to move again, and
 # substantially, when the adjudicator lands.
 
-# Corpus v1.3 (301 pairs: v1.2 plus 91 mined, and four TSX labels corrected) fails both precision
-# gates for the unchanged detector, train: core 0.506 / 0.580 (176 pairs), tsx 0.077 / 0.500
-# (32 pairs, 2 positives). The gate values and corpus_version below are deliberately unchanged
-# pending ADR-0020. It proposes gating mined code as its own segment and re-setting tsx on the
-# corrected labels. Neither is applied here.
+# Corpus v1.3 (300 pairs, ADR-0020) adds 91 mined pairs, re-cuts mined_v1's spans to the function
+# the scanner reads, corrects five labels, and assigns splits by function rather than by pair. The
+# unchanged detector failed both precision gates on it (core 0.506, tsx 0.077), and ADR-0020
+# explains why the gates were wrong rather than the detector worse:
+#
+#   core   Pooled pairs we wrote (two thirds duplicates) with pairs from real code (about one in
+#          seven), so it moved whenever the mix moved. Split by provenance. `authored` keeps
+#          core's values UNCHANGED, still below its measurement. `mined` is new.
+#   tsx    0.14 was set on two wrong labels (ADR-0020). Re-set on the corrected ones, LOWERED.
+#
+# Measured on v1.3 train, ast_structural_v1:
+#
+#   authored   87 pairs, 57 positive   precision 0.659  recall 0.509   (29 TP / 15 FP / 28 FN / 15 TN)
+#   mined      80 pairs, 12 positive   precision 0.407  recall 0.917   (11 TP / 16 FP /  1 FN / 52 TN)
+#   tsx        32 pairs,  2 positive   precision 0.077  recall 0.500   ( 1 TP / 12 FP /  1 FN / 18 TN)
+#
+# Same arithmetic as tsx under ADR-0019: precision tolerates exactly one more false positive at the
+# current true positives (mined 11/28 = 0.393 passes 0.39, 11/29 = 0.379 fails; tsx 1/14 = 0.071
+# passes 0.07, 1/15 = 0.067 fails), and recall sits just below the measurement (mined needs 11 of
+# its 12 positives, tsx 1 of its 2).
+#
+# THESE ARE STAGE-1 FLOORS, lowered with the owner's approval on 2026-12-06 on that understanding.
+# They pass the stage-1 detector, and that is all they claim. Each stage that lands after stage 1
+# (the embedding rerank, then the LLM adjudicator; ADR-0005) must re-measure every segment and
+# raise these to just below what it achieves. A stage that ships with these numbers untouched has
+# skipped that step.
 
-corpus_version = "v1.2"
+corpus_version = "v1.3"
 
-[gate.core]
+[gate.authored]
 min_precision = 0.57
 min_recall = 0.47
 
+[gate.mined]
+min_precision = 0.39
+min_recall = 0.90
+
 [gate.tsx]
-min_precision = 0.14
+min_precision = 0.07
 min_recall = 0.45

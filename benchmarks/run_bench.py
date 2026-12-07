@@ -9,8 +9,9 @@ until it goes green, and the number stops meaning anything. So:
 * ``make bench -- --split holdout`` scores the holdout. Run it at phase gates only, record the
   result in the ADR or phase notes, and do not iterate against it.
 
-**Segments (ADR-0019).** The corpus is cut into segments and each is gated on its own: ``core``
-(every pair with no ``.tsx`` side) and ``tsx``. A whole-corpus gate let a new, harder segment
+**Segments (ADR-0019, ADR-0020).** The corpus is cut into segments and each is gated on its
+own: ``authored`` (pairs we wrote), ``mined`` (pairs from real repositories, no ``.tsx`` side)
+and ``tsx`` (every pair with a ``.tsx`` side). A whole-corpus gate let a new, harder segment
 drag the established number down, and lowering that gate would have weakened it for code it
 already measured well. The whole-corpus score is still printed, but it gates nothing.
 
@@ -67,11 +68,20 @@ def _is_tsx_pair(pair: LabeledPair) -> bool:
     )
 
 
+def _is_mined_pair(pair: LabeledPair) -> bool:
+    return isinstance(pair.left, PointerSource) or isinstance(pair.right, PointerSource)
+
+
 #: How the corpus is cut for gating. The segments must partition it: every pair lands in exactly
 #: one, which ``score_segments`` checks. Each needs a ``[gate.<name>]`` table in gates.toml, and
 #: ``load_gates`` refuses a file that gates a segment not listed here or skips one that is.
+#:
+#: Cut by provenance as well as grammar (ADR-0020). Precision depends on how many of a segment's
+#: pairs are real duplicates. Authored pairs are mostly duplicates and real code mostly is not,
+#: so pooling them makes the number move whenever the mix moves, with no change to the detector.
 SEGMENTS: dict[str, Callable[[LabeledPair], bool]] = {
-    "core": lambda pair: not _is_tsx_pair(pair),
+    "authored": lambda pair: not _is_mined_pair(pair),
+    "mined": lambda pair: _is_mined_pair(pair) and not _is_tsx_pair(pair),
     "tsx": _is_tsx_pair,
 }
 
@@ -320,7 +330,7 @@ def _row(label: str, scores: Scores, gate: Gate | None) -> str:
         f"{scores.true_positives:>3} {scores.false_positives:>3} "
         f"{scores.false_negatives:>3} {scores.true_negatives:>3}"
     )
-    return f"  {label:<7} {scores.pairs:>5}   {precision}  {recall}  {scores.f1:.3f}  {counts}"
+    return f"  {label:<8} {scores.pairs:>5}   {precision}  {recall}  {scores.f1:.3f}  {counts}"
 
 
 def render(
@@ -330,9 +340,9 @@ def render(
         "",
         f"  detector   {overall.detector}",
         f"  split      {overall.split}  ({overall.pairs} pairs of {corpus_size} total)",
-        f"  gates      per segment, set on corpus {config.corpus_version} (ADR-0019)",
+        f"  gates      per segment, set on corpus {config.corpus_version} (ADR-0020)",
         "",
-        "  segment pairs   precision         recall            f1      TP  FP  FN  TN",
+        "  segment  pairs   precision         recall            f1      TP  FP  FN  TN",
     ]
     lines.extend(_row(name, by_segment[name], config.segments[name]) for name in SEGMENTS)
     lines.extend(
