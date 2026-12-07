@@ -131,8 +131,8 @@ shape = "React/TSX monorepo"
 # fix, tsx here was 0.40.
 max_parse_error_share = { typescript = 0.22, tsx = 0.10, javascript = 0.06 }
 min_units = 3500                    # measured 3761
-min_fully_resolved_share = 0.18     # measured 0.270; 0.211 once PR #7 records default imports
-min_cross_file_references = 2400    # measured 2661
+min_fully_resolved_share = 0.18     # measured 0.211 (0.270 before PR #7 recorded default imports)
+min_cross_file_references = 2400    # measured 2687 (2661 before PR #7)
 
 [[repo.fact]]
 kind = "call_sites"
@@ -148,7 +148,6 @@ name = "polyfill"
 caller = "packages/excalidraw/index.tsx"
 min = 1
 why = "`const polyfill = () => {...}; export default polyfill;`, then `import polyfill from \"./polyfill\"; polyfill();` in index.tsx."
-known_gap = "Default imports are never recorded. Fixed by PR #7."
 
 [[repo.fact]]
 kind = "call_sites"
@@ -157,7 +156,6 @@ name = "getNormalizedZoom"
 caller = "packages/excalidraw/actions/actionCanvas.tsx"
 min = 2
 why = "`import { getNormalizedZoom } from \"../scene\"`, re-exported by the scene/index.ts barrel, then called twice (zoom in, zoom out). Other files import it directly, so the caller is named."
-known_gap = "Imports are not followed through barrel re-exports. Fixed by PR #7."
 
 [[repo]]
 name = "express"
