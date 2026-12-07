@@ -106,6 +106,12 @@ done" below before reading any number here as a product claim.
   paths from the repository top, the scan keyed them from the scan root, and nothing matched.
   The false zeros also skewed blast-radius ranking. `git log --relative` fixes it. A directory
   with no readable history now reports churn as unavailable rather than as zero.
+- Test files named plainly `test.ts`, `tests.ts`, `test.js` (any JS/TS extension) or `tests.py`
+  were scanned as product code. date-fns keeps one beside every function, 274 files at
+  a0a3922 that a scan compared with each other and with the code they test. They are now test
+  code. A bare Python `test.py` is deliberately still read: hatch and superset both use it for
+  application code (the `test` environment, the `test` command). The five realism repositories
+  scan the same files and units as before; the corpus has no pair from such a file.
 - Python `import pkg.mod as m` was recorded with the specifier `pkg.mod as m`, which matched no
   file, so an in-repo module was filed as an external package. The file then read as fully
   traced while every `m.fn()` call into the repo went uncounted. The module name is now taken
