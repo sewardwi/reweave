@@ -117,6 +117,10 @@ done" below before reading any number here as a product claim.
   repository-locating variables git exports into hooks.
 
 ### Fixed
+- `make realism` failed on main because two excalidraw facts (default imports, imports through
+  barrel re-exports) still carried `known_gap` after PR #7 fixed them, which is the suite working
+  as designed. The two lines are deleted and the excalidraw measurements updated. 30 pass, 5
+  known gaps, 0 failing.
 - Churn read zero for every file when scanning a subdirectory of a repository: git printed
   paths from the repository top, the scan keyed them from the scan root, and nothing matched.
   The false zeros also skewed blast-radius ranking. `git log --relative` fixes it. A directory
