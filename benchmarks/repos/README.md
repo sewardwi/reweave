@@ -30,7 +30,11 @@ Source, file paths and symbol names are still not recorded here — precision@k 
 identifiers — but that is now a tidiness choice, not a confidentiality obligation.
 
 The patterns behind these verdicts were re-authored as labeled pairs in
-`benchmarks/corpus/dogfood_walkthrough_v1.jsonl`, which is where they become reusable.
+`benchmarks/corpus/dogfood_walkthrough_v1.jsonl`, which is where they become reusable. They
+are also why this repository is **not held out**. Nine of those pairs are in the pair corpus's
+train split, so anything tuned on train has seen its code. It cannot count toward the ship gate.
+A repository added here must have no pair in the corpus, and a repository mined into the corpus
+cannot later be added here (ADR-0020).
 
 **This gate is unmet.** Phase 1 requires ≥ 0.70 precision@20; these runs score 0.200 and 0.300,
 and at 10 findings each the printed "@20" is really @10. Closing it needs external repositories

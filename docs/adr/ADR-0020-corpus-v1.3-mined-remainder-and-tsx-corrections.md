@@ -1,189 +1,236 @@
-# ADR-0020: Corpus v1.3 adds the mined remainder and corrects four TSX labels
+# ADR-0020: Corpus v1.3, real code gated on its own and splits assigned by function
 
-- **Status:** Proposed, 2026-12-05. Two decisions are open (below). No gate value was changed, so
-  `make bench` fails on both precision gates until they are made.
-- **Date:** 2026-12-05
-- **Relates to:** [ADR-0019](ADR-0019-corpus-v1.2-tsx-and-segment-gates.md) (segments; its last
-  consequence asks for exactly this re-measurement), [ADR-0018](ADR-0018-corpus-v1-and-gate-recalibration.md)
-  (the recalibration procedure), [ADR-0016](ADR-0016-consolidation-advisability.md) (D16 labels)
+- **Status:** Accepted, 2026-12-06. The owner chose options 1.2 and 2.1 below and approved setting
+  the new gates as stage-1 floors, to be raised as later stages land.
+- **Date:** proposed 2026-12-05, accepted 2026-12-06
+- **Relates to:** [ADR-0019](ADR-0019-corpus-v1.2-tsx-and-segment-gates.md) (segments and the
+  per-pair split rule this refines), [ADR-0018](ADR-0018-corpus-v1-and-gate-recalibration.md)
+  (recalibration procedure), [ADR-0016](ADR-0016-consolidation-advisability.md) (D16 labels),
+  [ADR-0005](ADR-0005-three-stage-detection.md) (the stages that must raise these gates)
 
 ## Context
 
-This change does two pieces of labeling work.
+Corpus v1.3 changes the corpus in five ways.
 
-**1. 91 mined pairs join the corpus** (`benchmarks/corpus/mined_v1_remainder.jsonl`). They are the
-rest of the mining run that produced `mined_v1.jsonl`: same repositories, same commits, same
-licenses. They had sat unlabeled in `benchmarks/inbox/` since corpus v1.
+**1. 91 mined pairs join** (`benchmarks/corpus/mined_v1_remainder.jsonl`). They are the rest of
+the mining run behind `mined_v1.jsonl`, at the same repositories, commits and licenses. They had
+sat unlabeled in `benchmarks/inbox/` since corpus v1.
 
-| Source | License | Commit | Pairs (train / holdout) | Duplicates |
+| Source | License | Commit | Pairs | Duplicates |
 |---|---|---|---|---|
-| encode/httpx | BSD-3-Clause | `b5addb6` | 16 (11 / 5) | 5: four sync/async twins (leave alone, `requires_flag_param`), one byte-identical helper (consolidate) |
-| pallets/click | BSD-3-Clause | `8b44edf` | 36 (23 / 13) | 0 |
-| date-fns/date-fns | MIT | `a0a3922` | 36 (22 / 14) | 3, all one-line helpers (leave alone, `below_size_floor`) |
-| axios/axios | MIT | `e6824ee` | 3 (2 / 1) | 0 |
-| **Total** | | | **91 (58 / 33)** | **8 (6 train, 2 holdout)** |
+| encode/httpx | BSD-3-Clause | `b5addb6` | 16 | 5: four sync/async twins (leave alone, `requires_flag_param`), one byte-identical helper (consolidate) |
+| pallets/click | BSD-3-Clause | `8b44edf` | 36 | 0 |
+| date-fns/date-fns | MIT | `a0a3922` | 36 | 3, all one-line helpers (leave alone, `below_size_floor`) |
+| axios/axios | MIT | `e6824ee` | 3 | 0 |
 
-**2. Four TSX labels change from duplicate to not duplicate** (`mined_tsx_v1.jsonl`). This is the
-owner-confirmation pass ADR-0019 asked for, done as a second labeling pass:
+**2. `mined_v1.jsonl` is re-cut.** Its spans came from the old regex miner, which cut from a
+function's first line to just before the next one. 31 of its 82 sides carried trailing code, 35
+carried trailing blanks or comments, and 2 stopped before the function ended (`click-010`). Every
+side now ends where the function the scanner reads ends, and is named by its qualified name.
+`date-fns-009` is dropped. Both of its sides are bodiless TypeScript overload signatures, which
+the extractor never reads as units, so no scan can produce that pair.
 
-| Pair | Split | Was | Why it is not a duplicate |
+**3. Five labels change.**
+
+| Pair | Was | Now | Why |
 |---|---|---|---|
-| `excalidraw-008` | holdout | duplicate, leave alone (`below_size_floor`) | `SidebarTab` stamps `data-testid={tab}`; `Sidebar.test.tsx` queries it |
-| `superset-000` | holdout | duplicate, consolidate | a diverged copy: different metric sources, guards only one has, different wrapping of metric objects |
-| `superset-024` | train | duplicate, consolidate | the confirm button's `data-test` differs, and `NativeFiltersModal.test.tsx` clicks it by test id |
-| `superset-plugins-022` | train | duplicate, consolidate | `getCrossFilterValue` checks `typeof value === 'string'`; `getDrillFilterValue` calls `.trim()` unguarded |
+| `tsx-excalidraw-008` | duplicate, leave alone | not duplicate | `SidebarTab` stamps `data-testid={tab}`; `Sidebar.test.tsx` queries it |
+| `tsx-superset-000` | duplicate, consolidate | not duplicate | a diverged copy: different metric sources, guards only one has, different wrapping of metric objects |
+| `tsx-superset-024` | duplicate, consolidate | not duplicate | the confirm button's `data-test` differs, and `NativeFiltersModal.test.tsx` clicks it by test id |
+| `tsx-superset-plugins-022` | duplicate, consolidate | not duplicate | `getCrossFilterValue` checks `typeof value === 'string'`; `getDrillFilterValue` calls `.trim()` unguarded |
+| `click-002` | duplicate, consolidate | duplicate, leave alone (`below_size_floor`) | the formatting already lives once in `_format_possibilities`; what repeats is a one-expression conditional append |
 
-The TSX duplicates go from 7 to 3. Four other notes were flagged LOW CONFIDENCE or RUBRIC
-BOUNDARY (`superset-004`, `superset-plugins-004`, `superset-plugins-008`, `excalidraw-007`). Their
-facts were checked in full source, and the flags were removed without a label change.
+The four TSX corrections take the TSX duplicates from 7 to 3. Four other TSX notes were flagged
+low confidence (`superset-004`, `superset-plugins-004`, `superset-plugins-008`, `excalidraw-007`).
+Their facts were checked in full source, and the flags came off without a label change.
 
-### How the new pairs were prepared
+**4. Splits are assigned by function, not by pair** (below).
 
-- **Spans re-anchored.** The old regex miner cut each side from a function's first line to just
-  before the next function. That left 140 of 186 sides with trailing code or comments, or ending
-  early. Each side now starts at the same line but ends where the outermost tree-sitter unit
-  beginning there ends. That is the unit the scanner produces. Each side is named by its
-  qualified name (`Client.send`) instead of its first line of code. Every side anchored cleanly.
-- **Two exact repeats dropped.** `date-fns-029` repeats `-024`, and `-044` repeats `-039`, with
-  identical text on both sides. The hash put each copy in the other split, which
-  `test_no_pair_leaks_across_splits` rejects. The rule was to keep the lowest id.
-- **Splits** use `sha256(pair_id) % 4 == 0 → holdout` (ADR-0019). The splits and the drop rule
-  were fixed before any detector was run on these pairs. 33 of 91 landed in holdout, against 23
-  expected. That is chance, since the rule is deterministic. The corpus is now 31% holdout (93 of
-  301).
-- The old miner chose the candidates by the lexical baseline's similarity, never by the detector
-  under test. Every remaining candidate was labeled. None was dropped for being hard or easy.
+**5. Gates are cut by provenance, and the TSX gate is re-set** (the decisions below).
 
 ### How the labels were made
 
-- Claude labeled each pair on both questions (D16), with a note. When a pair's meaning depended on
-  context, the full source at the pinned commit was read: callers, tests, control configs, and
-  jest's test-id attribute.
-- A **blind** second pass followed. A separate Claude agent labeled the same 93 re-anchored
-  candidates and all 48 TSX pairs without seeing the first labels.
-- New pairs: Q1 agreement **93/93**, Q2 **92/93**. The one Q2 split, `httpx-030`, was resolved to
-  consolidate. `below_size_floor` is defined by import cost, and the two copies share a module
-  (precedent: `click-002`).
-- TSX: Q1 disagreed on **4 of 48**. These were exactly the four pairs above, all drafted as
-  duplicates, and the full-source check sided with the blind pass on all four. There were no Q2
-  disagreements.
-- The four errors have one shape: a near-copy labeled duplicate despite a difference a caller can
-  observe (an attribute a test reads, a guard, an input). The v1.2 drafts were wrong on 4 of
-  their 7 TSX positives. The blind pass caught them.
-- **Label independence: still none in the strict sense.** Both passes are Claude. The cheapest
-  owner check is the 8 new positives and the 4 corrections.
+- Claude labeled each pair on both questions (D16), with a note. When a label depended on
+  context, the full source at the pinned commit was read: callers, tests, control configs, jest's
+  test-id attribute.
+- A **blind** second pass followed. A separate Claude agent saw the rubric and the code but not
+  the first labels.
+
+| Set | Q1 agreement (duplicate or not) | Q2 disagreements, resolved |
+|---|---|---|
+| 93 new candidates (91 kept) | 93 / 93 | `httpx-030`: kept consolidate |
+| 48 TSX pairs | 44 / 48 | none. The 4 Q1 disagreements were the four TSX corrections; full source sided with the blind pass on all four. |
+| 41 re-cut `mined_v1` pairs | 41 / 41 | `click-002`: changed to leave alone |
+
+The two Q2 calls follow the owner's own precedents:
+- **`below_size_floor` is for one trivial expression.** Precedents: `py-d16-tiny-getter` (`return
+  user.full_name or user.email`) and `ts-d16-small-guard` (`s.trim() !== ''`).
+- **A few statements of real logic are consolidated, because "a future change must otherwise land
+  in both copies".** Precedent: `dp-gf2-rank-twin`, a 3-line numerical primitive.
+- `httpx-030` duplicates the whole Basic-auth encoding (join, base64, prefix), so it is
+  consolidated. A module-level helper needs no import.
+- `click-002`'s substance is already shared, and only the conditional append repeats, so it is
+  below the floor. `NoSuchCommand` is new in click 8.4.0 and was written with exactly that split.
+
+The errors this caught have one shape: a near-copy labeled duplicate despite a difference a
+caller can observe. **Label independence is still none in the strict sense.** Both passes are
+Claude. The cheapest owner check is the new positives and the five corrections.
+
+### Splits by function
+
+Before v1.3, the split was decided per pair (`sha256(pair_id) % 4 == 0 → holdout`, ADR-0019), and
+the leak test compared whole pairs. A function can sit in a train pair and a holdout pair under
+that rule, and both checks pass. Stage 1 is not affected, but anything iterated on train (stage
+3's prompt, thresholds) can learn code the holdout then scores. With the new pairs, **16 groups of
+pairs shared code across the two splits.** Two of the groups were already on main:
+`dp-diverging-fallback` with `dp-overmerge-third`, and `httpx-010` with `httpx-015`.
+
+The rule, in `corpus_schema.code_components` and `assign_split`:
+
+- **Same code** means identical text after collapsing whitespace, or overlapping lines in the
+  same file at the same commit. A nested function and its parent share lines: `click-003`'s
+  inner `decorator` sits inside `click-010`'s `Group.command`.
+- Pairs that share code form a group, and **a group sits in one split**.
+  `test_no_code_appears_in_both_splits` replaces the pair-level leak test.
+- **A group holding any pair already in train stays in train,** so nothing tuned on enters the
+  holdout. Otherwise a group holding a holdout pair stays in the holdout. A group of only new
+  pairs takes the ADR-0019 split of its smallest pair id, which for a lone pair is the old rule.
+  The rule never looks at a label.
+- `label.py` now assigns each newly labeled pair's split this way, and refuses a pair whose code
+  is already in both splits. The miner's `"split": "train"` is a placeholder.
+
+24 pairs moved. Every train-to-holdout move is a new pair that no detector change was ever
+measured on. Two v1.2 holdout pairs moved to train (`dp-overmerge-third`, `httpx-015`). The
+holdout is 101 of 300 pairs (0.337). One consequence is lumpy: a group moves whole. Ten date-fns
+`formatDistance` locales are byte-identical functions reading different tables, and they are now
+all in the holdout.
+
+The other evaluation sets were checked the same way:
+- **Engine and app code, and their tests:** they contain no corpus function's text.
+- **The adjudicator prompt:** it has no code examples.
+- **The realism suite:** its repositories (superset and excalidraw among them) carry no detection
+  labels, so there is nothing to leak.
+- **The repo-level eval (the ship gate) does overlap:** `dogfood_walkthrough_v1.jsonl` was
+  re-authored from its only repository's findings (`benchmarks/repos/README.md`). Its findings
+  record no identifiers, so the overlap cannot be checked function by function. That repository
+  cannot count as held-out evidence for the ship gate. It already counted for little: n = 1, and
+  labeled by the detector's author.
+
+## Why precision fell: the share of duplicates, not the detector
+
+Precision answers "of what was flagged, how much was right". It depends on how often the
+detector fires on duplicates and on non-duplicates. It also depends on how many duplicates the
+segment holds, which is a property of the corpus, not of the detector. The v1.2 `core` gate
+pooled two populations that differ sharply in that share.
+
+Train split, `ast_structural_v1`:
+
+| | Authored pairs | Mined pairs (no `.tsx`) |
+|---|---|---|
+| Real duplicates | 57 of 87 (66%) | 12 of 80 (15%) |
+| Duplicates caught (recall) | 29 of 57 (51%) | 11 of 12 (92%) |
+| Non-duplicates wrongly flagged | 15 of 30 (50%) | 16 of 68 (24%) |
+| Precision | 0.659 | 0.407 |
+
+On real code, stage 1 catches more of the real duplicates and wrongly flags fewer of the
+non-duplicates. Its precision is lower anyway. Swap the duplicate shares and the gap reverses:
+- **Stage 1's behavior on mined code, at the authored mix,** would score 0.88 precision.
+- **Its behavior on authored pairs, at the mined mix,** would score 0.15.
+
+So a pooled gate moves whenever the corpus's mix moves, even with the detector unchanged. That is
+what failed `core`: 58 real-code pairs pulled the blend from 0.614 to 0.506.
+
+The samples are small:
+- The recall gap is clear. The false-alarm gap (30 authored non-duplicates against 68 mined)
+  is about 2.5 standard errors.
+- The two kinds of negative are built differently. Authored ones are designed to fool the
+  detector; mined ones are look-alikes the miner selected.
+- Read the comparison as "no worse at telling them apart, probably better on real code."
+
+Production has a far smaller share of duplicates than either segment. A repository holds
+billions of candidate pairs and perhaps hundreds of duplicates. Stage 1's precision there will
+be lower still, as `run_repo_eval.py` and ADR-0005 have always said. Stage 1 is the cheap,
+high-recall net. The new numbers measure the size of stage 3's job. On real code, it has to
+reject about 3 in 5 of stage 1's candidates (16 of 27 flagged here).
+
+The TSX change is not like this. Its 0.154 counted `superset-024` as a hit, and that label was
+wrong. Stage 1 really is weaker on React components than v1.2 recorded. With 2 positives the
+number is noise-dominated, but ADR-0019 said the same thing.
 
 ## What v1.3 measures
 
-Train split, 208 pairs, with the gates as they stand. Detector `ast_structural_v1`; counts are
-TP / FP / FN / TN:
+Final corpus, train split, 199 pairs (holdout not scored). Counts are TP / FP / FN / TN:
 
-| Segment | Pairs | Precision | Recall | Counts | Gate | Result |
-|---|---|---|---|---|---|---|
-| `core` | 176 | 0.506 | 0.580 | 40 / 39 / 29 / 68 | 0.57 / 0.47 | **fails precision** |
-| `tsx` | 32 | 0.077 | 0.500 | 1 / 12 / 1 / 18 | 0.14 / 0.45 | **fails precision** |
-| all | 208 | 0.446 | 0.577 | 41 / 51 / 30 / 86 | ungated | |
-
-Where the numbers come from (same detector, train):
-
-| Population | Pairs | Positives | Precision | Recall | Counts |
+| Segment | Pairs | `ast_structural_v1` (default) | Counts | `ast_flat` | `token_overlap_v1` |
 |---|---|---|---|---|---|
-| v1.2 `core` pairs, unchanged | 118 | 63 | 0.614 | 0.556 | 35 / 22 / 28 / 33 |
-| new mined pairs | 58 | 6 | 0.227 | 0.833 | 5 / 17 / 1 / 35 |
-| authored pairs (inline, no `.tsx`) | 86 | 57 | 0.659 | 0.509 | 29 / 15 / 28 / 14 |
-| mined pairs, no `.tsx` (`mined_v1` + new) | 90 | 12 | 0.314 | 0.917 | 11 / 24 / 1 / 54 |
-| `mined_v1` alone | 32 | 6 | 0.462 | 1.000 | 6 / 7 / 0 / 19 |
-| `tsx`, v1.2 labels | 32 | 4 | 0.154 | 0.500 | 2 / 11 / 2 / 17 |
-| `tsx`, corrected labels | 32 | 2 | 0.077 | 0.500 | 1 / 12 / 1 / 18 |
+| `authored` | 87 | 0.659 / 0.509 | 29 / 15 / 28 / 15 | 0.644 / 0.509 | 0.714 / 0.439 |
+| `mined` | 80 | 0.407 / 0.917 | 11 / 16 / 1 / 52 | 0.261 / 1.000 | 0.308 / 1.000 |
+| `tsx` | 32 | 0.077 / 0.500 | 1 / 12 / 1 / 18 | 0.095 / 1.000 | 0.095 / 1.000 |
+| all | 199 | 0.488 / 0.577 | 41 / 43 / 30 / 85 | 0.384 / 0.606 | 0.411 / 0.549 |
 
-For comparison on the same segments: `ast_structural_v1_flat` scores `core` 0.410 / 0.594 and
-`tsx` 0.095 / 1.000. `token_overlap_v1` scores `core` 0.459 / 0.493 and `tsx` 0.095 / 1.000.
+`mined` was 0.314 when this ADR was proposed, before the re-cut and the regrouping. The number
+improved without the detector changing, and here is exactly why. False positives went 24 → 16:
+- **Regrouping:** 10 false positives went to the holdout with their groups (the `formatDistance`
+  locales, click's example `cli` commands), and 2 came back.
+- **Re-cut spans:** `httpx-010` and `httpx-015` flipped from correct to false positive. Without
+  the trailing code, the two exception `__init__` bodies look closer.
+- **Drop:** `date-fns-009`, a false positive on a pair no scan can produce.
 
-Two findings:
+The holdout got harder by the same amount. Neither 0.314 nor 0.407 is a better estimate; they
+measure different train sets.
 
-1. **On real mined code, stage 1 is near 0.31 precision.** The authored pairs carried the 0.614
-   `core` figure; on their own they score 0.659. The new false positives are stage 3's work by
-   construction:
-   - click command groups with empty bodies, whose docstrings (the part that differs) become
-     `--help` text;
-   - locale `formatDistance` functions that each read a module-level table with the same name
-     but different contents;
-   - `Result.output` vs `Result.stderr`, which read different buffers;
-   - parse-test closures with different format strings.
+## Decision 1: real code in `core`
 
-   Normalization erases exactly the docstrings, strings and free variables that differ.
-2. **The TSX gate was set on labels that were half wrong.** On the corrected labels, the
-   unchanged detector scores 1 TP / 12 FP, and it scored the same on v1.2. The 0.154 the gate was
-   set under was never this detector's precision.
-
-## Decision 1: real mined code in `core`
-
-1. **Recalibrate `core` to 0.50 / 0.47.** This is simple, but ADR-0019 rejected this shape. A
-   lower pooled number weakens the gate on the authored pairs: a regression there from 0.659 to
-   about 0.55 would pass.
-2. **Gate by provenance (recommended).**
-   - `core` keeps its name and its 0.57 / 0.47 values, but narrows to authored pairs (inline
-     sources, no `.tsx` side). Measured: 0.659 / 0.509.
-   - A new `mined` segment holds pairs from real repositories with no `.tsx` side: 90 train pairs,
-     12 positives, measured 0.314 / 0.917. Its gate sits just below that measurement. Precision
-     **0.30** tolerates exactly one more false positive at 11 TP (11/36 = 0.306, 11/37 = 0.297).
-     Recall **0.90** fails on the first lost positive (10/12 = 0.833).
-   - Provenance is a real kind of code. `test_corpus.py` already requires a mined share because
-     "authored pairs are cleaner than reality and will flatter any detector."
-   - The trade-offs: a third gate to defend, and `mined_v1`'s 32 train pairs move from the pooled
-     0.57 gate to a 0.30 one. On their own they measured 0.462, so the pooled number never held
-     them to 0.57.
-3. **Keep the new pairs out of the gate**, either unadded or reported only. The benchmark stays
-   flattering. ADR-0019 rejected the TSX version of this option, and the harness refuses an
-   ungated segment.
-4. **Hold the corpus until a detector change brings `core` back to 0.57 with the new pairs.** The
-   misses are what stage 3 exists for. Stage 1 normalizes away the strings that tell these pairs
-   apart.
+1. **Recalibrate `core` to 0.50 / 0.47.** Rejected. A lower pooled number weakens the gate on the
+   authored pairs (a regression from 0.659 to about 0.55 would pass), and it keeps the gate
+   hostage to the mix.
+2. **Gate by provenance. Accepted.**
+   - `core` is retired. Keeping the name for a different population would make its numbers look
+     comparable across versions when they are not.
+   - **`authored`** holds inline pairs and inherits `core`'s **0.57 / 0.47 unchanged**
+     (measured 0.659 / 0.509).
+   - **`mined`** holds pointer pairs with no `.tsx` side, and is new: **0.39 / 0.90**.
+     Precision tolerates exactly one more false positive at 11 TP (11/28 = 0.393, 11/29 =
+     0.379). Recall fails on the first lost positive (10/12 = 0.833).
+   - Provenance is a real kind of code. `test_corpus.py` already requires a mined share
+     because "authored pairs are cleaner than reality and will flatter any detector."
+3. **Keep the new pairs out of the gate.** Rejected. ADR-0019 rejected the TSX version of this,
+   and the harness refuses an ungated segment.
+4. **Hold the corpus until a detector change brings `core` back to 0.57.** Rejected. The misses
+   are what stage 3 exists for.
 
 ## Decision 2: the TSX gate after the corrections
 
-1. **Re-set the TSX gate on the corrected labels, by ADR-0019's arithmetic (recommended).**
-   Precision 0.14 → **0.07**: at 1 TP it tolerates exactly one more false positive (1/14 = 0.071,
-   1/15 = 0.067). Recall stays at 0.45: 1 of 2 positives gives 0.50, and losing it gives 0. This
-   lowers a gate value, which only the owner can approve. The case for it is that the detector
-   did not change, and 0.14 encodes a precision it never had.
-2. **Revert the corrections to keep 0.14 green.** This keeps labels known to be wrong. Rejected.
-3. **Keep 0.14 and leave the bench red until stage 3 raises TSX precision.** This blocks every
-   merge.
-4. **Grow the TSX positives first, then re-gate.** This is right in the long run, because with
-   two positives recall is a coin toss. It is also slow, and something like option 1 is still
-   needed in the meantime. Recommended as a follow-up.
+1. **Re-set on the corrected labels by ADR-0019's arithmetic. Accepted.** Precision 0.14 →
+   **0.07**. At 1 TP it tolerates exactly one more false positive (1/14 = 0.071, 1/15 = 0.067).
+   Recall stays **0.45**, which needs 1 of the 2 positives. This lowers a gate value. The owner
+   approved it because the detector did not change, and 0.14 encoded a precision it never had.
+2. **Revert the corrections to keep 0.14 green.** Rejected: it keeps labels known to be wrong.
+3. **Keep 0.14 and leave the bench red until stage 3.** Rejected: it blocks every merge.
+4. **Grow the TSX positives, then re-gate.** Right in the long run, because with two positives
+   recall is a coin toss. Kept as a follow-up.
 
 ## Consequences
 
-If options 1.2 and 2.1 are accepted:
-
-- `run_bench.py` gains a `mined` segment (pointer source, no `.tsx` side), and `core` becomes
-  inline-only.
-- `gates.toml` gets `[gate.mined]` at 0.30 / 0.90 and `tsx` at 0.07 / 0.45, with
-  `corpus_version = "v1.3"` and the arithmetic written out.
-- Each segment stays a ratchet on its own pairs. No segment's gate is set below that segment's own
-  measurement under correct labels.
-
-Whatever is decided:
-
-- `gates.toml` still says `corpus_version = "v1.2"`. Its gate values were set on v1.2, and none
-  was re-set here.
-- The holdout stays sealed. 33 new pairs join it, and two v1.2 holdout labels changed. None of
-  them was scored.
-- Follow-ups, each its own change:
-  - **Re-anchor `mined_v1.jsonl`.** It has the same span defect: 31 of its 82 sides carry
-    trailing code. Re-anchoring changes what was labeled, so it needs the same two-pass
-    re-verification.
-  - **Decide whether to assign splits by function, not by pair.** The hash splits pairs, so 24
-    functions now appear in both a train pair and a holdout pair, 23 of them through the new
-    pairs. The pair-level leak test passes. Stage 1 is unaffected, but stage 3 prompts iterated
-    on train could learn them. A rule for the next mining run should be decided before any
-    detector runs on that run's pairs.
-  - **Fix `is_test_path` for date-fns.** It misses `src/<fn>/test.ts`, so those tests are scanned
-    as code. This is an engine change, checked by the realism suite.
-  - **Re-measure PR #10 on the corrected TSX labels.** Its identifier-distance encoding numbers
-    were taken on v1.2's labels.
+- `run_bench.py` has three segments: `authored`, `mined`, `tsx`. `gates.toml` is at
+  `corpus_version = "v1.3"` with the arithmetic written out.
+- **These gates are stage-1 floors.** They pass the stage-1 detector and claim nothing more. The
+  embedding rerank (stage 2) and the adjudicator (stage 3) must each re-measure every segment
+  and raise the gates to just below what they achieve. The quality bar is unchanged: Phase 1
+  exits at ≥ 0.90 precision at ≥ 0.50 recall on the holdout.
+- **Corpus v1.2 and v1.3 numbers are not comparable**, by segment or in total. The populations,
+  the spans and the splits all changed.
+- The holdout stays sealed. Its membership changed: 43 new pairs (33 by the pair rule, then 16 in
+  and 6 out with their groups), 2 v1.2 pairs moved to train, and two v1.2 holdout labels
+  corrected. 101 pairs in all, none of them scored.
+- Follow-ups:
+  - **Grow the TSX positives.** With 2 in train, one pair halves or doubles the number.
+  - **Print recall and false-alarm rate per segment in `make bench`.** Unlike precision, they do
+    not depend on the share of duplicates, so they compare across segments and versions.
+  - **Re-measure PR #10.** Its identifier-distance numbers were taken on v1.2's labels and
+    segments. Nothing from it is recorded on main.
+  - **`is_test_path` misses date-fns's `test.ts` files.** This is fixed separately (PR #13) with
+    no effect on the corpus: no pair has a side in such a file.
 
 ---
 
