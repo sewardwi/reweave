@@ -18,8 +18,9 @@ Labeling both at once costs almost nothing, because the expensive part is readin
 
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Self
@@ -136,6 +137,85 @@ def resolve_text(source: Source) -> str:
     if isinstance(source, InlineSource):
         return source.text
     return _fetch_pointer(source)
+
+
+def code_components(pairs: Iterable[LabeledPair]) -> list[list[LabeledPair]]:
+    """Group pairs that share code. Every group must sit in one split (ADR-0020).
+
+    Two sides are the same code when their whitespace-normalized text is identical, or when they
+    point into the same file at the same commit with overlapping line ranges: a nested function
+    and its parent share lines. A pair joins its two sides, so the groups are the connected
+    components of "shares code with". A pair-level check misses all of this. One function paired
+    once in train and once in holdout puts code in the holdout that was tuned on in train.
+
+    Assigning splits by group: a group holding any pair already in train stays in train, so
+    nothing tuned on moves into the holdout. Otherwise a group holding a pair already in the
+    holdout stays in the holdout. A group of only new pairs takes the ADR-0019 split of its
+    smallest pair id, which for a lone pair is the pair rule itself.
+    """
+    ordered = list(pairs)
+    parent: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def find(node: tuple[str, str]) -> tuple[str, str]:
+        parent.setdefault(node, node)
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    def union(a: tuple[str, str], b: tuple[str, str]) -> None:
+        parent[find(a)] = find(b)
+
+    by_text: dict[str, tuple[str, str]] = {}
+    spans: dict[tuple[str, str, str], list[tuple[int, int, tuple[str, str]]]] = {}
+    for pair in ordered:
+        left, right = (pair.pair_id, "left"), (pair.pair_id, "right")
+        union(left, right)
+        for node, side in ((left, pair.left), (right, pair.right)):
+            normalized = " ".join(resolve_text(side).split())
+            digest = hashlib.sha256(normalized.encode()).hexdigest()
+            union(node, by_text.setdefault(digest, node))
+            if isinstance(side, PointerSource):
+                key = (side.repo, side.commit, side.path)
+                spans.setdefault(key, []).append((side.start_line, side.end_line, node))
+    for in_file in spans.values():
+        in_file.sort()
+        for i, (_, end, node) in enumerate(in_file):
+            for other_start, _, other in in_file[i + 1 :]:
+                if other_start > end:
+                    break
+                union(node, other)
+
+    groups: dict[tuple[str, str], list[LabeledPair]] = {}
+    for pair in ordered:
+        groups.setdefault(find((pair.pair_id, "left")), []).append(pair)
+    return list(groups.values())
+
+
+def hashed_split(pair_id: str) -> Split:
+    """ADR-0019's rule for a pair that shares no code with the corpus: one id in four is holdout."""
+    digest = int(hashlib.sha256(pair_id.encode()).hexdigest(), 16)
+    return Split.HOLDOUT if digest % 4 == 0 else Split.TRAIN
+
+
+def assign_split(pair: LabeledPair, corpus: Iterable[LabeledPair]) -> Split:
+    """The split a pair joining ``corpus`` must take so that no code sits in both splits.
+
+    It follows its code: into train if it shares code with a train pair, into the holdout if it
+    shares code only with holdout pairs, and by ``hashed_split`` if it shares none. A pair whose
+    code is already in both splits cannot be added without moving one side, which is refused
+    rather than decided silently.
+    """
+    existing = [p for p in corpus if p.pair_id != pair.pair_id]
+    group = next(g for g in code_components([*existing, pair]) if pair in g)
+    splits = {p.split for p in group if p.pair_id != pair.pair_id}
+    if splits == {Split.TRAIN, Split.HOLDOUT}:
+        others = sorted(p.pair_id for p in group if p.pair_id != pair.pair_id)
+        msg = f"{pair.pair_id} shares code with pairs in both splits: {others}"
+        raise ValueError(msg)
+    if splits:
+        return splits.pop()
+    return hashed_split(pair.pair_id)
 
 
 def _cache_path(source: PointerSource) -> Path:

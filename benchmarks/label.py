@@ -30,6 +30,8 @@ from corpus_schema import (
     LabeledPair,
     PairLabel,
     PointerSource,
+    assign_split,
+    load_corpus,
     resolve_text,
 )
 
@@ -131,9 +133,12 @@ def main(argv: list[str] | None = None) -> int:
         record.pop("candidate_similarity", None)
 
         try:
-            LabeledPair.model_validate(record)
+            # The miner's split is a placeholder. A pair follows its code, so no function ever
+            # sits in both splits (ADR-0020).
+            pair = LabeledPair.model_validate(record)
+            record["split"] = assign_split(pair, load_corpus()).value
         except Exception as exc:
-            print(f"  ! rejected by schema, returned to inbox: {exc}", file=sys.stderr)
+            print(f"  ! rejected, returned to inbox: {exc}", file=sys.stderr)
             remaining.append(record)
             continue
 
