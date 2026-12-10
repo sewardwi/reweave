@@ -17,7 +17,7 @@ from typing import Final
 
 from reweave_engine.baseline import textual_overlap
 from reweave_engine.detector import LoadedUnit
-from reweave_engine.normalize import normalize_source, shingles, structural_hash
+from reweave_engine.normalize import NormalizedUnit, normalize_unit, shingles, structural_hash
 from reweave_engine.parsing import is_tsx_path
 from reweave_shared import (
     ConsolidationAdvice,
@@ -46,6 +46,12 @@ DEFAULT_DUPLICATE_THRESHOLD: Final = 0.70
 DEFAULT_UNCERTAIN_BAND: Final = 0.10
 DEFAULT_SHINGLE_WIDTH: Final = 4
 
+#: Appended to the rationale when the same-body key, not the structural score, made the verdict.
+SAME_BODY_NOTE: Final = (
+    "same body: identical apart from the function's name, comments, type annotations and "
+    "unused trailing parameters"
+)
+
 
 def _jaccard(left: set[str], right: set[str]) -> float:
     if not left and not right:
@@ -59,7 +65,11 @@ def _jaccard(left: set[str], right: set[str]) -> float:
 class AstStructuralDetector:
     """Structural similarity over alpha-renamed AST token streams.
 
-    Normalized tokens are memoized per instance, keyed by grammar and source text, because a
+    Two units with the same body (`reweave_engine.normalize.same_body`) are duplicates whatever
+    their score. That rule is what `same_body=False` turns off, to measure the detector without
+    it; the name says which ran (`ast_structural_v2` with it, `ast_structural_v1` without).
+
+    Normalized units are memoized per instance, keyed by grammar and source text, because a
     unit appears in as many candidate pairs as it has near-neighbours — fourteen copies of one
     method are fourteen units in thirteen pairs each — and re-parsing it for every pair was most
     of this detector's cost. The memo holds token streams for every unit judged, so construct
@@ -73,34 +83,37 @@ class AstStructuralDetector:
         shingle_width: int = DEFAULT_SHINGLE_WIDTH,
         *,
         indexed_identifiers: bool = True,
+        same_body: bool = True,
     ) -> None:
         self._duplicate_threshold = duplicate_threshold
         self._uncertain_band = uncertain_band
         self._shingle_width = shingle_width
         self._indexed = indexed_identifiers
-        self._token_memo: dict[tuple[Language, bool, str], list[str]] = {}
+        self._same_body = same_body
+        self._unit_memo: dict[tuple[Language, bool, str], NormalizedUnit] = {}
 
     @property
     def name(self) -> str:
+        version = "v2" if self._same_body else "v1"
         suffix = "" if self._indexed else "_flat"
-        return f"ast_structural_v1{suffix}"
+        return f"ast_structural_{version}{suffix}"
 
-    def _tokens(self, unit: LoadedUnit) -> list[str]:
+    def _normalized(self, unit: LoadedUnit) -> NormalizedUnit:
         # Keyed on the text itself, not `content_hash`: the hash is whatever the caller put in
         # the CodeUnit, and a caller that left it a placeholder must get correct tokens, not
         # another unit's. The grammar is part of the key because the same text parses
         # differently as .ts and as .tsx.
         tsx = is_tsx_path(unit.unit.path)
         key = (unit.unit.language, tsx, unit.text)
-        tokens = self._token_memo.get(key)
-        if tokens is None:
-            tokens = normalize_source(unit.text, unit.unit.language, tsx=tsx, indexed=self._indexed)
-            self._token_memo[key] = tokens
-        return tokens
+        found = self._unit_memo.get(key)
+        if found is None:
+            found = normalize_unit(unit.text, unit.unit.language, tsx=tsx, indexed=self._indexed)
+            self._unit_memo[key] = found
+        return found
 
     def judge(self, left: LoadedUnit, right: LoadedUnit) -> Finding:
-        left_tokens = self._tokens(left)
-        right_tokens = self._tokens(right)
+        left_unit, right_unit = self._normalized(left), self._normalized(right)
+        left_tokens, right_tokens = left_unit.tokens, right_unit.tokens
 
         if structural_hash(left_tokens) == structural_hash(right_tokens):
             # Identical modulo names, literals, comments, and whitespace.
@@ -116,8 +129,17 @@ class AstStructuralDetector:
             textual=textual_overlap(left.text, right.text),
         )
 
+        # The structural score stays what it measured. A same body overrides the verdict and says
+        # so in the rationale, rather than reporting a 100% nobody computed (D17).
+        same_body = (
+            self._same_body
+            and left_unit.body_key is not None
+            and left_unit.body_key == right_unit.body_key
+        )
+        decided_by_body = same_body and similarity < self._duplicate_threshold
+
         lower_bound = self._duplicate_threshold - self._uncertain_band
-        if similarity >= self._duplicate_threshold:
+        if similarity >= self._duplicate_threshold or same_body:
             verdict = Verdict.DUPLICATE
         elif similarity >= lower_bound:
             verdict = Verdict.UNCERTAIN
@@ -136,6 +158,8 @@ class AstStructuralDetector:
             )
 
         rationale = f"structural={metrics.structural.percent}% textual={metrics.textual.percent}%"
+        if decided_by_body:
+            rationale = f"{rationale}; {SAME_BODY_NOTE}"
         return Finding(
             left=left.unit,
             right=right.unit,
