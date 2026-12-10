@@ -30,6 +30,7 @@ from typing import Final
 
 from tree_sitter import Node
 
+from reweave_engine.normalize.same_body import body_key
 from reweave_engine.parsing.languages import get_parser
 from reweave_shared import Language
 
@@ -139,6 +140,9 @@ class NormalizedUnit:
     on a partial tree, so its similarity scores are less trustworthy. A grammar chosen wrongly
     shows up here first: `.tsx` parsed as plain TypeScript put 44% of one repository's
     functions in this state, and no test noticed."""
+    body_key: str | None = None
+    """Equal for two units whose code is identical apart from the function's own name (see
+    `same_body` for the rest). None when the snippet is not exactly one cleanly parsed function."""
 
 
 def normalize_unit(
@@ -152,12 +156,14 @@ def normalize_unit(
 
     Snippets extracted mid-file (a method without its class) may not parse as a whole module;
     tree-sitter is error-tolerant and produces ERROR nodes rather than raising, which normalize
-    to a stable token either way.
+    to a stable token either way. The same-body key comes from the same parse.
     """
     parser = get_parser(language, tsx=tsx)
     data = source.encode("utf-8")
     root = parser.parse(data).root_node
-    return NormalizedUnit(normalize_node(root, data, indexed=indexed), root.has_error)
+    return NormalizedUnit(
+        normalize_node(root, data, indexed=indexed), root.has_error, body_key(root, data, language)
+    )
 
 
 def normalize_source(

@@ -81,16 +81,39 @@
 # raise these to just below what it achieves. A stage that ships with these numbers untouched has
 # skipped that step.
 
-corpus_version = "v1.3"
+# Corpus v1.4 (305 pairs) adds five authored hard negatives: functions with identical bodies whose
+# parameters are swapped, whose defaults differ, or (Python) one of which requires an extra
+# argument. Four are in train, one in the holdout. The unchanged detector, ast_structural_v1, on
+# v1.4 train:
+#
+#   authored   91 pairs, 57 positive   precision 0.644  recall 0.509   (29 TP / 16 FP / 28 FN / 18 TN)
+#   mined      unchanged from v1.3
+#   tsx        unchanged from v1.3
+#
+# The one new false positive is py-neg-param-default: a changed default is one token, and stage 1
+# scores it 91% similar. authored stays at 0.57 / 0.47, still below its measurement.
+#
+# ast_structural_v2 (the same-body rule) gains a positive in mined and one in tsx, and adds no
+# false positive:
+#
+#   mined      80 pairs, 12 positive   precision 0.429  recall 1.000   (12 TP / 16 FP /  0 FN / 52 TN)
+#   tsx        32 pairs,  2 positive   precision 0.143  recall 1.000   ( 2 TP / 12 FP /  0 FN / 18 TN)
+#
+# RAISED to just below that, by the same arithmetic as above. Precision tolerates one more false
+# positive (mined 12/29 = 0.414 passes 0.41 and 12/30 = 0.400 fails; tsx 2/15 = 0.133 passes 0.13
+# and 2/16 = 0.125 fails). Recall sits just below the measurement, so mined needs all 12 of its
+# positives and tsx both of its 2. These are still stage-1 floors.
+
+corpus_version = "v1.4"
 
 [gate.authored]
 min_precision = 0.57
 min_recall = 0.47
 
 [gate.mined]
-min_precision = 0.39
-min_recall = 0.90
+min_precision = 0.41
+min_recall = 0.95
 
 [gate.tsx]
-min_precision = 0.07
-min_recall = 0.45
+min_precision = 0.13
+min_recall = 0.95

@@ -8,6 +8,16 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **Same-body rule in stage 1** (`ast_structural_v2`, `normalize/same_body.py`). Two functions
+  whose code is identical apart from their own name, comments, TypeScript type syntax and
+  unused trailing JavaScript/TypeScript parameters are duplicates, whatever their shingle score.
+  Short functions with one body scored 44% and 47% when a parameter's type was spelled
+  differently or one side declared an `_options` it never read. Python gets no allowance, since
+  its annotations and argument counts are observable at run time. The structural number still
+  reports what it measured, and the rationale says when the body decided *(rationale text is
+  user-visible — flagged for owner review)*. Units sharing a key also become LSH candidates,
+  ranked first under the budget, since banding pairs a 45% match only three times in four.
+  `--detector ast_v1` scores the detector without the rule.
 - **Realism suite** (`make realism`, `benchmarks/run_realism.py`, `benchmarks/realism.toml`).
   Six pinned public repositories, each chosen for a shape where reading goes wrong: src-layout
   Python (flask), a flat package (starlette), a two-root Python monorepo (hatch), a React/TSX
@@ -79,6 +89,11 @@ done" below before reading any number here as a product claim.
   - `tsx` is re-set 0.14 → 0.07, since 0.14 was set on two wrong labels. Both lowered numbers are
     stage-1 floors, approved by the owner, which stages 2 and 3 must raise.
   - The labels are Claude's, checked by a blind second Claude pass.
+- **Corpus v1.4: 300 → 305 pairs.** Five authored hard negatives with identical bodies whose
+  parameters are swapped (Python, TypeScript), whose defaults differ (Python, TypeScript), or
+  one of which requires an extra argument it never reads (Python). Splits from `assign_split`:
+  four train, one holdout. Gates **raised** for the same-body rule: `mined` 0.39/0.90 →
+  **0.41/0.95**, `tsx` 0.07/0.45 → **0.13/0.95**; `authored` unchanged.
 - The CLI's documented example writes its report outside the scanned tree, and `audit.json` /
   `audit.html` are gitignored. A report embeds verbatim excerpts of whatever was scanned.
 - **Report wording now claims only what stage 1 checked** *(user-visible copy — flagged for
@@ -182,6 +197,15 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
+- **Corpus v1.4, train split (203 pairs):**
+  - `ast_structural_v1`: `authored` **0.644 / 0.509** (29 / 16 / 28 / 18). The new false positive
+    is `py-neg-param-default`: a flipped default is one token, which stage 1 scores 91% similar.
+    `mined` and `tsx` are unchanged from v1.3.
+  - `ast_structural_v2`: `authored` unchanged; `mined` **0.429 / 1.000** (12 / 16 / 0 / 52);
+    `tsx` **0.143 / 1.000** (2 / 12 / 0 / 18). Two pairs flip, both to correct:
+    `mined-tsx-superset-plugins-008` and `mined-date-fns-039`. None of the four new negatives in
+    train is rescued by the rule, and no train pair whose two sides share a key is labeled a
+    non-duplicate (23 of 203 pairs share one).
 - **Corpus v1.3, train split (199 pairs), unchanged `ast_structural_v1`:**
   - `authored` **0.659 / 0.509** (29 TP / 15 FP / 28 FN / 15 TN).
   - `mined` **0.407 / 0.917** (11 / 16 / 1 / 52).

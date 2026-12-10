@@ -22,6 +22,7 @@ import hashlib
 import heapq
 import itertools
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -168,6 +169,7 @@ def generate_candidates(
     bands: int = DEFAULT_BANDS,
     budget: int = DEFAULT_CANDIDATE_BUDGET,
     max_bucket: int = DEFAULT_MAX_BUCKET,
+    exact_keys: Sequence[str | None] | None = None,
 ) -> CandidateSet:
     """Return candidate index pairs via banded LSH.
 
@@ -183,6 +185,13 @@ def generate_candidates(
     signatures. Ties break on index order for determinism. Before this, the budget kept the
     lowest-indexed pairs, which meant the files that sort first in the alphabet, regardless of
     how similar anything was.
+
+    ``exact_keys``, one per signature, makes units that share a non-None key candidates whatever
+    their signatures say. Banding is probabilistic: two units the detector will call duplicates
+    on their key alone can sit at a Jaccard similarity of 0.44, where they share a band only 71%
+    of the time. A shared key counts as one more collision than the bands allow, so under a
+    budget those pairs are kept first. A key shared by more than ``max_bucket`` units is skipped
+    and reported like an oversized bucket.
     """
     buckets: dict[tuple[int, bytes], list[int]] = defaultdict(list)
     for index, sig in enumerate(signatures):
@@ -202,6 +211,24 @@ def generate_candidates(
         # Members are appended in index order, so each combination is already (low, high).
         for pair in itertools.combinations(members, 2):
             collisions[pair] += 1
+
+    if exact_keys is not None:
+        if len(exact_keys) != len(signatures):
+            msg = f"{len(exact_keys)} exact keys for {len(signatures)} signatures"
+            raise ValueError(msg)
+        groups: dict[str, list[int]] = defaultdict(list)
+        for index, key in enumerate(exact_keys):
+            if key is not None:
+                groups[key].append(index)
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            if len(members) > max_bucket:
+                oversized += 1
+                oversized_members.update(members)
+                continue
+            for pair in itertools.combinations(members, 2):
+                collisions[pair] = bands + 1
 
     considered = len(collisions)
     if considered <= budget:

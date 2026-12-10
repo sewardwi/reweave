@@ -54,6 +54,7 @@ GATES_PATH = Path(__file__).parent / "gates.toml"
 DETECTORS: dict[str, Callable[[], PairDetector]] = {
     "ast": AstStructuralDetector,
     "ast_flat": lambda: AstStructuralDetector(indexed_identifiers=False),
+    "ast_v1": lambda: AstStructuralDetector(same_body=False),
     "baseline": TokenOverlapDetector,
 }
 DEFAULT_DETECTOR = "ast"
