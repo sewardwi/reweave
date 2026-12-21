@@ -28,7 +28,7 @@ import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import cast
 
 from corpus_schema import (
@@ -45,7 +45,7 @@ from corpus_schema import (
 from reweave_engine import LoadedUnit, TokenOverlapDetector
 from reweave_engine.detector import PairDetector
 from reweave_engine.structural import AstStructuralDetector
-from reweave_shared import CodeUnit, Span, Verdict
+from reweave_shared import CodeUnit, Language, Span, Verdict
 
 GATES_PATH = Path(__file__).parent / "gates.toml"
 
@@ -110,15 +110,33 @@ class Scores:
         return self.advisability_correct / self.advisability_total
 
 
-def _to_loaded_unit(source: Source, pair: LabeledPair, side: str) -> LoadedUnit:
+#: Extension for an authored side, which has no file of its own.
+_INLINE_SUFFIX: dict[Language, str] = {
+    Language.PYTHON: ".py",
+    Language.TYPESCRIPT: ".ts",
+    Language.JAVASCRIPT: ".js",
+}
+
+
+def to_loaded_unit(source: Source, pair: LabeledPair, side: str) -> LoadedUnit:
+    """A corpus side as the engine sees a unit.
+
+    The path is what the scanner would report: the file's own path for a mined side, and a
+    neutral ``src/left.py`` for an authored one. It used to be ``corpus/<pair_id>/left``, and the
+    adjudicator puts a unit's location in its prompt, where ids such as ``py-neg-param-order``
+    would have told the model the label. The extension still travels with the unit, because the
+    engine picks a grammar from it: a `.tsx` side under any other suffix is parsed as plain
+    TypeScript.
+    """
     text = resolve_text(source)
     line_count = max(1, len(text.splitlines()))
-    # The extension travels with the unit because the engine picks a grammar from it: a `.tsx`
-    # pair scored under an extensionless path would be parsed as plain TypeScript.
-    suffix = PurePosixPath(source.path).suffix if isinstance(source, PointerSource) else ""
+    if isinstance(source, PointerSource):
+        path = source.path
+    else:
+        path = f"src/{side}{_INLINE_SUFFIX[pair.language]}"
     return LoadedUnit(
         unit=CodeUnit(
-            path=f"corpus/{pair.pair_id}/{side}{suffix}",
+            path=path,
             span=Span(start_line=1, end_line=line_count),
             language=pair.language,
             name=source.name,
@@ -139,8 +157,8 @@ def score(
 
     for pair in pairs:
         finding = detector.judge(
-            _to_loaded_unit(pair.left, pair, "left"),
-            _to_loaded_unit(pair.right, pair, "right"),
+            to_loaded_unit(pair.left, pair, "left"),
+            to_loaded_unit(pair.right, pair, "right"),
         )
         predicted_duplicate = finding.verdict is Verdict.DUPLICATE
         actually_duplicate = pair.label is PairLabel.DUPLICATE

@@ -8,6 +8,22 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **Adjudicator pair bench** (`benchmarks/run_adjudicator_bench.py`). Runs stage 1 and then the
+  LLM adjudicator on the pairs that stage 1 shortlists, against the train split only. It is not
+  in CI or `make check`, because every call costs money. The script has three modes:
+  `--estimate` is free and uses token counting to project the cost of a full run;
+  `--sample N` pays for N adjudications stratified by segment and label; with neither flag it
+  scores the whole split per segment.
+  - `--max-usd` is a hard cap. Before each call the script adds that call's worst case (its
+    counted input plus every output token allowed) to what has been spent, and stops if the
+    sum would pass the cap.
+  - Answers are cached by a content hash of the model, effort, output ceiling, prompt, schema
+    and both units, so a re-run pays only for pairs it has not seen.
+  - It prints pair ids, verdicts, token counts and dollars. It never prints code, rationale or
+    keys.
+  - `StagedDetector` (`adjudicate/staged.py`) sends a pair to the adjudicator when stage 1 calls
+    it a duplicate or scores it at or above a floor (default 0.55). It never pays for a pair
+    stage 1 has ruled out.
 - **Same-body rule in stage 1** (`ast_structural_v2`, `normalize/same_body.py`). Two functions
   whose code is identical apart from their own name, comments, TypeScript type syntax and
   unused trailing JavaScript/TypeScript parameters are duplicates, whatever their shingle score.
@@ -45,8 +61,8 @@ done" below before reading any number here as a product claim.
   interchangeable (`cluster/`).
 - LLM adjudication: strict rubric, JSON schema carrying verdict, consolidation feasibility,
   consolidation advisability and which D16 rule fired, with repository content wrapped in
-  nonce-delimited blocks per D11 (`adjudicate/`). **Built and unit-tested offline only** — it
-  is not wired into the scan path and has never been run against the live API.
+  nonce-delimited blocks per D11 (`adjudicate/`). It is **not wired into the scan path**. Its
+  only live calls so far are the six bench samples under Measured.
 - `reweave-audit` CLI producing JSON and a self-contained HTML report, with four documented
   exit codes and a `--no-code` flag that omits source excerpts.
 - `ExclusionRule.FRAMEWORK_CONTRACT`, a seventh D16 rule: the duplication *is* an interface a
@@ -56,6 +72,27 @@ done" below before reading any number here as a product claim.
 - Repo-level eval entries for the first two full-repo scans ever run (`benchmarks/repos/`).
 
 ### Changed
+- **The adjudicator's transport, after its first live calls.**
+  - It calls `messages.create` with a JSON-schema output format and validates the answer
+    itself. `messages.parse` raised on a truncated or malformed answer before the usage could
+    be read, so a failed call was paid for and never counted.
+  - Every unusable answer (truncated, refused or malformed) is still discarded, and its tokens
+    and stop reason are recorded. A refusal is not retried on another model, because that would
+    mix two models' judgments in one measurement.
+  - `max_tokens` is raised from 2,048 to 16,000. Adaptive thinking counts against it, and
+    2,048 left room for a truncated answer.
+  - The system prompt is cached (2,214 tokens), and later calls read it at a tenth of the
+    input price.
+  - Effort is set from `ANTHROPIC_EFFORT`, and a typo is an error. The detector name records
+    the model, and the effort when one is set (`anthropic_adjudicator_v1:claude-opus-5@low`).
+  - `TokenBudget` counts cache writes, cache reads, thinking tokens and stop reasons.
+  - The `anthropic` dependency floor is raised to 0.122, the first version tested with
+    `transform_schema`.
+- **Bench units get neutral paths.** An inline unit was located at `corpus/{pair_id}`, and
+  pair ids such as `py-neg-param-default` name the label. Stage 1 never reads the path, but the
+  adjudicator's prompt does. Inline sides are now `src/left.py` / `src/right.ts`, and pointer
+  sides keep their real repository path. A test pins that no pair id reaches the prompt. Stage
+  1 numbers are unchanged.
 - Test code is excluded from scanning by default (`--include-tests` opts back in). Parallel
   test cases repeat themselves on purpose; merging them hides which case failed. The rule now
   lives in `reweave_engine.paths` so the scanner and the corpus miner cannot drift apart.
@@ -197,6 +234,30 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
+- **Adjudicator cost on `claude-opus-5`, default effort, corpus v1.4 train.** List prices are
+  $5 / $25 per million input / output tokens, $0.50 per million cache reads and $6.25 per million
+  cache writes. Total spend to date is **$0.11**.
+  - Free count: a call's input is a median of 2,524 tokens (2,391 to 3,961), and 2,214 of them
+    are the cached system prompt.
+  - Paid sample: 6 pairs, one per segment and label. All six ended `end_turn`, with none
+    truncated. Output averaged 511 tokens (at most 799). One call wrote the cache and five read
+    it. Cost was **$0.0177 per call** on average ($0.0094 to $0.0349), $0.1064 in all.
+  - Five of six verdicts matched the label. `mined-tsx-excalidraw-007` (a non-duplicate) came
+    back `uncertain` and was discarded. Six pairs say nothing about precision.
+  - Projected cost of a full train run, priced at the mean / largest output seen:
+
+    | Floor | Calls | Cost |
+    | --- | --- | --- |
+    | 0.00 | 203 | $3.23 / $4.69 |
+    | 0.50 | 115 | $1.84 / $2.67 |
+    | 0.55 (default) | 104 | $1.67 / $2.42 |
+    | 0.60 | 97 | $1.55 / $2.25 |
+    | 0.70 | 87 | $1.40 / $2.02 |
+
+  - Once the prompt is cached, a call costs about $0.016 (the projection divided by its calls).
+    At that rate, adjudicating every stage-1 finding in a repository the size of excalidraw (607 findings at 0.70) would cost about $10. The plan's Phase 2 target is under
+    $0.50 an audit. Stage 2, a cheaper model or a cap on calls per audit will be needed before
+    stage 3 runs on customer scans.
 - **Corpus v1.4, train split (203 pairs):**
   - `ast_structural_v1`: `authored` **0.644 / 0.509** (29 / 16 / 28 / 18). The new false positive
     is `py-neg-param-default`: a flipped default is one token, which stage 1 scores 91% similar.
@@ -301,14 +362,15 @@ done" below before reading any number here as a product claim.
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
-- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.3
-  is 0.659 on authored pairs, 0.407 on mined code and 0.077 on mined TSX. The v1.3 gates are
-  stage-1 floors (ADR-0020); each later stage must raise them.
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.4
+  with `ast_structural_v2` is 0.644 on authored pairs, 0.429 on mined code and 0.143 on mined
+  TSX. The gates are stage-1 floors (ADR-0020); each later stage must raise them.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will
   spend most of the budget, do not run yet.
-- Per-scan LLM cost measured and logged: not measurable while no model call is ever made.
+- Per-scan LLM cost measured and logged: **measured per call on the bench only** (see
+  Measured). The scan path makes no model call, so nothing is logged per scan.
 - Three pairs from the walkthrough landed in the holdout — 3 of its 21 negatives — from the
   same run whose adjudications wrote the new rules. Whether that compromises the split is an
   open question, deliberately left for a decision rather than quietly resolved.

@@ -9,8 +9,9 @@ controlled code is exactly the input we least want to be creative about.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Self
+from typing import Any, Self
 
+from anthropic import transform_schema
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from reweave_shared import ExclusionRule
@@ -75,8 +76,10 @@ class Adjudication(BaseModel):
 
 
 #: JSON Schema handed to the API via `output_config.format`. Generated from the model above so
-#: the two cannot drift — a hand-maintained copy would be wrong within a month.
-def json_schema() -> dict[str, object]:
-    schema = Adjudication.model_json_schema()
+#: the two cannot drift — a hand-maintained copy would be wrong within a month. The SDK's
+#: transform moves the constraints structured outputs cannot enforce, such as string lengths,
+#: into descriptions; `Adjudication` still enforces them when the answer is validated.
+def json_schema() -> dict[str, Any]:
+    schema = transform_schema(Adjudication)
     schema["additionalProperties"] = False
     return schema

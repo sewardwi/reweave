@@ -664,7 +664,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", specifier = ">=0.69" },
+    { name = "anthropic", specifier = ">=0.122" },
     { name = "reweave-shared", editable = "packages/shared" },
     { name = "tree-sitter", specifier = ">=0.26.0" },
     { name = "tree-sitter-javascript", specifier = ">=0.25.0" },

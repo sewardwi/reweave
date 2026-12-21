@@ -1,12 +1,16 @@
 """Adjudication: schema contract, injection boundary, and the precision law at stage 3.
 
-The API call itself is not tested here — it needs a key and a network. Everything that decides
-product behavior is pure, and that is what these tests cover.
+The API itself is not called here — that needs a key and a network. The transport is tested
+against a fake client that replays canned responses, so what is sent and what is recorded are
+pinned without spending anything.
 """
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, cast
+
 import pytest
+from anthropic.types import Message
 from pydantic import ValidationError
 
 from reweave_engine.adjudicate import (
@@ -14,16 +18,23 @@ from reweave_engine.adjudicate import (
     SYSTEM_PROMPT,
     AdjudicatedVerdict,
     Adjudication,
+    AnthropicAdjudicator,
     BudgetExhausted,
     Confidence,
+    StagedDetector,
     TokenBudget,
     build_user_message,
     json_schema,
     to_finding,
 )
+from reweave_engine.adjudicate.adjudicator import Effort, effort_from_env
 from reweave_engine.detector import LoadedUnit
+from reweave_engine.structural import AstStructuralDetector
 from reweave_shared import ExclusionRule, Language, Measurement, PairMetrics, Verdict
 from reweave_shared.findings import CodeUnit, Span
+
+if TYPE_CHECKING:
+    from anthropic import Anthropic
 
 
 def unit(name: str) -> LoadedUnit:
@@ -198,3 +209,189 @@ class TestToFinding:
         original = metrics()
         finding = to_finding(unit("a"), unit("b"), original, adjudication())
         assert finding.metrics == original
+
+
+class FakeMessages:
+    """Stands in for `client.messages`; records each request and replays a canned response."""
+
+    def __init__(self, response: Message | Exception) -> None:
+        self.response = response
+        self.requests: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Message:
+        self.requests.append(kwargs)
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+class FakeClient:
+    def __init__(self, response: Message | Exception) -> None:
+        self.messages = FakeMessages(response)
+
+
+def api_message(text: str, *, stop_reason: str = "end_turn") -> Message:
+    return Message.model_validate(
+        {
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-5",
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": stop_reason,
+            "stop_sequence": None,
+            "usage": {
+                "input_tokens": 700,
+                "output_tokens": 900,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 1100,
+                "output_tokens_details": {"thinking_tokens": 650},
+            },
+        }
+    )
+
+
+def adjudicator(
+    response: Message | Exception, *, effort: Effort | None = None
+) -> tuple[AnthropicAdjudicator, FakeMessages]:
+    client = FakeClient(response)
+    judge = AnthropicAdjudicator(
+        client=cast("Anthropic", client), model="claude-opus-5", effort=effort
+    )
+    return judge, client.messages
+
+
+ANSWER = adjudication().model_dump_json()
+
+
+class TestTransport:
+    def test_a_valid_answer_is_returned(self) -> None:
+        judge, _ = adjudicator(api_message(ANSWER))
+        assert judge.adjudicate(unit("a"), unit("b")) == adjudication()
+
+    def test_the_system_prompt_is_cached(self) -> None:
+        judge, sent = adjudicator(api_message(ANSWER))
+        judge.adjudicate(unit("a"), unit("b"))
+        [system] = sent.requests[0]["system"]
+        assert system["text"] == SYSTEM_PROMPT
+        assert system["cache_control"] == {"type": "ephemeral"}
+
+    def test_effort_is_sent_only_when_configured(self) -> None:
+        default, sent_default = adjudicator(api_message(ANSWER))
+        default.adjudicate(unit("a"), unit("b"))
+        assert "effort" not in sent_default.requests[0]["output_config"]
+
+        low, sent_low = adjudicator(api_message(ANSWER), effort="low")
+        low.adjudicate(unit("a"), unit("b"))
+        assert sent_low.requests[0]["output_config"]["effort"] == "low"
+        assert low.name == "anthropic_adjudicator_v1:claude-opus-5@low"
+
+    def test_every_billed_category_is_recorded(self) -> None:
+        judge, _ = adjudicator(api_message(ANSWER))
+        judge.adjudicate(unit("a"), unit("b"))
+        budget = judge.budget
+        assert (budget.input_tokens, budget.cache_read_tokens, budget.cache_write_tokens) == (
+            700,
+            1100,
+            0,
+        )
+        assert (budget.output_tokens, budget.thinking_tokens) == (900, 650)
+        assert budget.stop_reasons == {"end_turn": 1}
+
+    @pytest.mark.parametrize(
+        ("text", "stop_reason"),
+        [
+            (ANSWER[:40], "max_tokens"),
+            ("", "refusal"),
+            ('{"verdict": "duplicate"}', "end_turn"),
+            (adjudication(confidence=Confidence.LOW).model_dump_json()[:-1], "end_turn"),
+        ],
+        ids=["truncated", "refused", "incomplete", "malformed"],
+    )
+    def test_unusable_answers_are_discarded_but_still_counted(
+        self, text: str, stop_reason: str
+    ) -> None:
+        """These calls are billed. They used to raise inside `parse` before usage was read."""
+        judge, _ = adjudicator(api_message(text, stop_reason=stop_reason))
+        assert judge.adjudicate(unit("a"), unit("b")) is None
+        assert judge.budget.calls == 1
+        assert judge.budget.output_tokens == 900
+        assert judge.budget.stop_reasons == {stop_reason: 1}
+
+    def test_a_transport_error_is_discarded(self) -> None:
+        judge, _ = adjudicator(RuntimeError("connection reset"))
+        assert judge.adjudicate(unit("a"), unit("b")) is None
+        assert judge.budget.calls == 0
+
+
+class TestEffortFromEnv:
+    def test_unset_leaves_the_model_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("ANTHROPIC_EFFORT", raising=False)
+        assert effort_from_env() is None
+
+    def test_a_typo_fails_loudly(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("ANTHROPIC_EFFORT", "hgih")
+        with pytest.raises(ValueError, match="ANTHROPIC_EFFORT"):
+            effort_from_env()
+
+
+class CountingAdjudicator:
+    def __init__(self, answer: Adjudication | None) -> None:
+        self.answer = answer
+        self.calls = 0
+
+    def adjudicate(self, left: LoadedUnit, right: LoadedUnit) -> Adjudication | None:
+        self.calls += 1
+        return self.answer
+
+
+def staged(answer: Adjudication | None, floor: float) -> tuple[StagedDetector, CountingAdjudicator]:
+    adjudicator = CountingAdjudicator(answer)
+    return StagedDetector(
+        AstStructuralDetector(), adjudicator, name="fake", floor=floor
+    ), adjudicator
+
+
+def py(name: str, text: str) -> LoadedUnit:
+    return LoadedUnit(
+        unit=CodeUnit(
+            path=f"src/{name}.py",
+            span=Span(start_line=1, end_line=3),
+            language=Language.PYTHON,
+            name=name,
+            content_hash=f"sha256:{name}",
+        ),
+        text=text,
+    )
+
+
+CLAMP = py("clamp", "def clamp(v, lo, hi):\n    if v < lo:\n        return lo\n    return v\n")
+BOUND = py("bound", "def bound(n, a, b):\n    if n < a:\n        return a\n    return n\n")
+SLUG = py("slug", "def slug(title):\n    return title.lower().replace(' ', '-')\n")
+
+
+class TestStagedDetector:
+    def test_pairs_below_the_floor_cost_nothing(self) -> None:
+        detector, adjudicator = staged(adjudication(), floor=0.55)
+        finding = detector.judge(CLAMP, SLUG)
+        assert adjudicator.calls == 0
+        assert finding.verdict is Verdict.NOT_DUPLICATE
+
+    def test_the_adjudicator_decides_what_reaches_it(self) -> None:
+        """Stage 1 scores this pair 100%; the adjudicator still has the last word."""
+        detector, adjudicator = staged(
+            adjudication(verdict=AdjudicatedVerdict.NOT_DUPLICATE, consolidation_recommended=False),
+            floor=0.55,
+        )
+        finding = detector.judge(CLAMP, BOUND)
+        assert adjudicator.calls == 1
+        assert finding.verdict is Verdict.NOT_DUPLICATE
+        assert finding.metrics.structural.value == 1.0
+
+    def test_no_answer_is_discarded(self) -> None:
+        detector, _ = staged(None, floor=0.55)
+        assert detector.judge(CLAMP, BOUND).verdict is Verdict.UNCERTAIN
+
+    def test_the_name_carries_the_floor(self) -> None:
+        detector, _ = staged(None, floor=0.6)
+        assert detector.name == "ast_structural_v2+fake@0.60"
