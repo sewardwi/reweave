@@ -4,7 +4,11 @@ import pytest
 
 import reweave_engine.structural as structural
 from reweave_engine.detector import LoadedUnit
-from reweave_engine.structural import AstStructuralDetector
+from reweave_engine.normalize import NormalizedUnit
+from reweave_engine.structural import (
+    DEFAULT_DUPLICATE_THRESHOLD as DUPLICATE_THRESHOLD,
+)
+from reweave_engine.structural import SAME_BODY_NOTE, AstStructuralDetector
 from reweave_shared import Language, Verdict
 from reweave_shared.findings import CodeUnit, Span
 
@@ -83,15 +87,15 @@ class TestTokenMemo:
     ) -> None:
         """A unit in thirteen candidate pairs used to be parsed thirteen times."""
         seen: list[str] = []
-        real = structural.normalize_source
+        real = structural.normalize_unit
 
         def counting(
             source: str, language: Language, *, tsx: bool = False, indexed: bool = True
-        ) -> list[str]:
+        ) -> NormalizedUnit:
             seen.append(source)
             return real(source, language, tsx=tsx, indexed=indexed)
 
-        monkeypatch.setattr(structural, "normalize_source", counting)
+        monkeypatch.setattr(structural, "normalize_unit", counting)
         detector = AstStructuralDetector()
         a, b, c = load("a", CLAMP_A), load("b", CLAMP_B), load("c", UNRELATED)
         detector.judge(a, b)
@@ -139,17 +143,17 @@ class TestTsxGrammar:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         grammars: dict[str, bool] = {}
-        real = structural.normalize_source
+        real = structural.normalize_unit
 
         def recording(
             source: str, language: Language, *, tsx: bool = False, indexed: bool = True
-        ) -> list[str]:
-            tokens = real(source, language, tsx=tsx, indexed=indexed)
+        ) -> NormalizedUnit:
+            normalized = real(source, language, tsx=tsx, indexed=indexed)
             grammars[source] = tsx
-            assert "ERROR" not in tokens
-            return tokens
+            assert "ERROR" not in normalized.tokens
+            return normalized
 
-        monkeypatch.setattr(structural, "normalize_source", recording)
+        monkeypatch.setattr(structural, "normalize_unit", recording)
         plain = "export function f(x: unknown) {\n  const n = <number>x;\n  return n + 1;\n}"
         AstStructuralDetector().judge(
             load_at("src/Badge.tsx", BADGE_TSX), load_at("src/f.ts", plain)
@@ -159,4 +163,61 @@ class TestTsxGrammar:
     def test_memo_separates_grammars_for_identical_text(self) -> None:
         detector = AstStructuralDetector()
         detector.judge(load_at("a.tsx", BADGE_TSX), load_at("b.ts", BADGE_TSX))
-        assert len(detector._token_memo) == 2  # pyright: ignore[reportPrivateUsage]
+        assert len(detector._unit_memo) == 2  # pyright: ignore[reportPrivateUsage]
+
+
+ORDINAL_WITH_OPTIONS = """const ordinalNumber: LocalizeFn<number> = (dirtyNumber, _options) => {
+  const number = Number(dirtyNumber);
+  return number + ".";
+};"""
+ORDINAL = ORDINAL_WITH_OPTIONS.replace("(dirtyNumber, _options)", "(dirtyNumber)")
+
+
+class TestSameBody:
+    """Two short functions with one body score low on shingles when their signatures differ."""
+
+    def test_a_same_body_is_a_duplicate_whatever_it_scores(self) -> None:
+        left = load("sl", ORDINAL_WITH_OPTIONS, Language.TYPESCRIPT)
+        right = load("de", ORDINAL, Language.TYPESCRIPT)
+        finding = AstStructuralDetector().judge(left, right)
+        assert finding.metrics.structural.value < DUPLICATE_THRESHOLD
+        assert finding.verdict is Verdict.DUPLICATE
+        assert finding.rationale.endswith(SAME_BODY_NOTE)
+
+    def test_the_structural_score_reports_what_it_measured(self) -> None:
+        """The verdict changes; the number does not (D17)."""
+        left = load("sl", ORDINAL_WITH_OPTIONS, Language.TYPESCRIPT)
+        right = load("de", ORDINAL, Language.TYPESCRIPT)
+        with_rule = AstStructuralDetector().judge(left, right)
+        without = AstStructuralDetector(same_body=False).judge(left, right)
+        assert with_rule.metrics == without.metrics
+        assert without.verdict is Verdict.NOT_DUPLICATE
+
+    def test_stays_advisory(self) -> None:
+        left = load("sl", ORDINAL_WITH_OPTIONS, Language.TYPESCRIPT)
+        right = load("de", ORDINAL, Language.TYPESCRIPT)
+        finding = AstStructuralDetector().judge(left, right)
+        assert finding.advice is not None
+        assert not finding.advice.recommended
+
+    def test_the_note_appears_only_when_the_body_decided(self) -> None:
+        finding = AstStructuralDetector().judge(load("a", CLAMP_A), load("b", CLAMP_A))
+        assert finding.verdict is Verdict.DUPLICATE
+        assert SAME_BODY_NOTE not in finding.rationale
+
+    def test_swapped_parameters_are_not_rescued(self) -> None:
+        left = load("a", "def change(old, new):\n    return (new - old) / old\n")
+        right = load("b", "def change(new, old):\n    return (new - old) / old\n")
+        finding = AstStructuralDetector().judge(left, right)
+        assert SAME_BODY_NOTE not in finding.rationale
+
+    @pytest.mark.parametrize(
+        ("kwargs", "name"),
+        [
+            ({}, "ast_structural_v2"),
+            ({"same_body": False}, "ast_structural_v1"),
+            ({"indexed_identifiers": False}, "ast_structural_v2_flat"),
+        ],
+    )
+    def test_the_name_says_which_rules_ran(self, kwargs: dict[str, bool], name: str) -> None:
+        assert AstStructuralDetector(**kwargs).name == name

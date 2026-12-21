@@ -193,7 +193,9 @@ def detect_duplicates(
         for unit in units
     ]
     signatures = [signature(shingles(item.tokens, 4)) for item in normalized]
-    candidates = generate_candidates(signatures, budget=budget)
+    candidates = generate_candidates(
+        signatures, budget=budget, exact_keys=[item.body_key for item in normalized]
+    )
 
     findings: list[Finding] = []
     for left_index, right_index in candidates.pairs:

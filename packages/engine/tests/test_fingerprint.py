@@ -1,5 +1,7 @@
 """MinHash signatures and LSH candidate generation."""
 
+import pytest
+
 from reweave_engine.fingerprint import (
     DEFAULT_BANDS,
     DEFAULT_PERMUTATIONS,
@@ -51,8 +53,6 @@ class TestBanding:
         assert len(band_keys(signature(shingle_set(0, 10)), bands=32)) == 32
 
     def test_rejects_indivisible_band_counts(self) -> None:
-        import pytest
-
         with pytest.raises(ValueError, match="cannot split"):
             band_keys(signature(shingle_set(0, 10)), bands=7)
 
@@ -113,3 +113,36 @@ class TestCandidateGeneration:
         sigs = [signature(shingle_set(0, 60)) for _ in range(6)]
         result = generate_candidates(sigs, budget=4)
         assert result.pairs == sorted(result.pairs)
+
+
+class TestExactKeys:
+    """Units the detector will call duplicates on their key alone must reach the detector."""
+
+    def test_a_shared_key_is_a_candidate_whatever_the_signatures(self) -> None:
+        sigs = [signature(shingle_set(0, 60)), signature(shingle_set(5000, 60))]
+        assert generate_candidates(sigs).pairs == []
+        assert generate_candidates(sigs, exact_keys=["k", "k"]).pairs == [(0, 1)]
+
+    def test_missing_and_distinct_keys_add_nothing(self) -> None:
+        sigs = [signature(shingle_set(i * 5000, 60)) for i in range(3)]
+        assert generate_candidates(sigs, exact_keys=[None, None, "k"]).pairs == []
+        assert generate_candidates(sigs, exact_keys=["a", "b", "c"]).pairs == []
+
+    def test_a_shared_key_outranks_every_banded_pair_under_a_budget(self) -> None:
+        sigs = [signature(shingle_set(0, 60)) for _ in range(2)]
+        sigs += [signature(shingle_set(5000, 60)), signature(shingle_set(9000, 60))]
+        result = generate_candidates(sigs, budget=1, exact_keys=[None, None, "k", "k"])
+        assert result.pairs == [(2, 3)]
+        assert result.dropped_to_budget == 1
+
+    def test_an_oversized_key_group_is_skipped_and_reported(self) -> None:
+        sigs = [signature(shingle_set(i * 5000, 60)) for i in range(12)]
+        result = generate_candidates(sigs, max_bucket=10, exact_keys=["k"] * 12)
+        assert result.pairs == []
+        assert result.oversized_buckets == 1
+        assert result.units_in_oversized_buckets == 12
+
+    def test_keys_must_line_up_with_signatures(self) -> None:
+        sigs = [signature(shingle_set(0, 60))]
+        with pytest.raises(ValueError, match="exact keys"):
+            generate_candidates(sigs, exact_keys=["a", "b"])

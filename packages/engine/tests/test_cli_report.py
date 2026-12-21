@@ -22,6 +22,7 @@ from reweave_engine.cli import (
 from reweave_engine.fingerprint import DEFAULT_MAX_BUCKET
 from reweave_engine.report import SCHEMA_VERSION, Coverage, render_html
 from reweave_engine.scan import discover_files, scan
+from reweave_engine.structural import SAME_BODY_NOTE
 
 DUPLICATED = """
 def format_money(value):
@@ -122,6 +123,22 @@ class TestScan:
         [cluster] = scan(make_repo(tmp_path, files), use_git=False).clusters
         assert not cluster.imports_traced
         assert cluster.untraced_reasons == ["namespace_import"]
+
+    def test_finds_twins_that_differ_only_in_type_annotations(self, tmp_path: Path) -> None:
+        """They score 45% structurally, where banding pairs them about three times in four.
+        The same-body key makes them candidates, and duplicates, every time."""
+        typed = (
+            "export function barWidth({ value, extent }: "
+            "{ value: number; extent: [number, number] }) {\n"
+            "  const [low, high] = extent;\n"
+            "  return Math.round(((value - low) / (high - low)) * 100);\n"
+            "}\n"
+        )
+        files = {"table.ts": typed, "grid.ts": typed.replace("[number, number]", "Extent")}
+        [cluster] = scan(make_repo(tmp_path, files), use_git=False).clusters
+        [evidence] = cluster.evidence
+        assert evidence.structural_percent < 70
+        assert evidence.rationale.endswith(SAME_BODY_NOTE)
 
     def test_scan_is_deterministic(self, tmp_path: Path) -> None:
         root = make_repo(tmp_path, {"money.py": DUPLICATED, "cash.py": DUPLICATE_TWIN})
