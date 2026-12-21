@@ -301,9 +301,9 @@ done" below before reading any number here as a product claim.
 - **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
-- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.3
-  is 0.659 on authored pairs, 0.407 on mined code and 0.077 on mined TSX. The v1.3 gates are
-  stage-1 floors (ADR-0020); each later stage must raise them.
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.4
+  with `ast_structural_v2` is 0.644 on authored pairs, 0.429 on mined code and 0.143 on mined
+  TSX. The gates are stage-1 floors (ADR-0020); each later stage must raise them.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will
