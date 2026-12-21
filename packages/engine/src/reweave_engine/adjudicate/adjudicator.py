@@ -9,11 +9,14 @@ whether we open a pull request.
 from __future__ import annotations
 
 import os
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol, cast, get_args
+
+from pydantic import ValidationError
 
 from reweave_engine.adjudicate.prompt import SYSTEM_PROMPT, build_user_message
-from reweave_engine.adjudicate.schema import AdjudicatedVerdict, Adjudication
+from reweave_engine.adjudicate.schema import AdjudicatedVerdict, Adjudication, json_schema
 from reweave_engine.detector import LoadedUnit
 from reweave_shared import (
     ConsolidationAdvice,
@@ -24,6 +27,7 @@ from reweave_shared import (
 
 if TYPE_CHECKING:
     from anthropic import Anthropic
+    from anthropic.types import MessageParam, OutputConfigParam, TextBlockParam, Usage
 
 #: Model IDs live in config, never in code (D11). This is the default, not a constant.
 DEFAULT_MODEL: Final = "claude-opus-5"
@@ -31,6 +35,25 @@ DEFAULT_MODEL: Final = "claude-opus-5"
 #: Per-scan ceiling. A runaway scan that adjudicates ten thousand pairs is a billing incident,
 #: so the budget is enforced here rather than trusted to a threshold upstream.
 DEFAULT_TOKEN_BUDGET: Final = 2_000_000
+
+#: Output ceiling per call. Current models think before answering, and thinking is billed as
+#: output and counts against this. At 2,048 a long think ended mid-answer, and the truncated
+#: JSON was discarded as uncertain after being paid for.
+DEFAULT_MAX_TOKENS: Final = 16_000
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+def effort_from_env() -> Effort | None:
+    """`ANTHROPIC_EFFORT`, or None to leave the model's own default. A typo fails loudly: a
+    silently ignored effort setting is a cost setting nobody is applying."""
+    raw = os.environ.get("ANTHROPIC_EFFORT", "").strip()
+    if not raw:
+        return None
+    if raw not in get_args(Effort):
+        msg = f"ANTHROPIC_EFFORT={raw!r} is not one of {get_args(Effort)}"
+        raise ValueError(msg)
+    return cast(Effort, raw)
 
 
 class BudgetExhausted(RuntimeError):
@@ -40,16 +63,29 @@ class BudgetExhausted(RuntimeError):
 
 @dataclass
 class TokenBudget:
-    """Tracks spend across a scan so cost is a measured quantity, not a surprise."""
+    """Tracks spend across a scan so cost is a measured quantity, not a surprise.
+
+    Every billed category is kept apart, because each has its own price: uncached input, input
+    written to the prompt cache, input read from it, and output (of which thinking is a part).
+    """
 
     limit: int = DEFAULT_TOKEN_BUDGET
     input_tokens: int = 0
     output_tokens: int = 0
     calls: int = 0
+    cache_write_tokens: int = 0
+    cache_read_tokens: int = 0
+    thinking_tokens: int = 0
+    stop_reasons: Counter[str] = field(default_factory=Counter[str])
 
     @property
     def total(self) -> int:
-        return self.input_tokens + self.output_tokens
+        return (
+            self.input_tokens
+            + self.cache_write_tokens
+            + self.cache_read_tokens
+            + self.output_tokens
+        )
 
     @property
     def remaining(self) -> int:
@@ -60,10 +96,31 @@ class TokenBudget:
             msg = f"token budget of {self.limit} exhausted after {self.calls} adjudications"
             raise BudgetExhausted(msg)
 
-    def record(self, input_tokens: int, output_tokens: int) -> None:
+    def record(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        cache_write_tokens: int = 0,
+        cache_read_tokens: int = 0,
+        thinking_tokens: int = 0,
+    ) -> None:
         self.input_tokens += input_tokens
         self.output_tokens += output_tokens
+        self.cache_write_tokens += cache_write_tokens
+        self.cache_read_tokens += cache_read_tokens
+        self.thinking_tokens += thinking_tokens
         self.calls += 1
+
+    def record_usage(self, usage: Usage) -> None:
+        details = usage.output_tokens_details
+        self.record(
+            usage.input_tokens,
+            usage.output_tokens,
+            cache_write_tokens=usage.cache_creation_input_tokens or 0,
+            cache_read_tokens=usage.cache_read_input_tokens or 0,
+            thinking_tokens=details.thinking_tokens if details is not None else 0,
+        )
 
 
 class Adjudicator(Protocol):
@@ -140,47 +197,80 @@ class AnthropicAdjudicator:
     """Adjudicates via the Anthropic API with schema-validated structured output (D11).
 
     Every failure path collapses to ``None``. That is not laziness about error handling — it is
-    the precision law: when in doubt, we discard the pair and say nothing to the customer.
+    the precision law: when in doubt, we discard the pair and say nothing to the customer. A
+    refusal is discarded the same way rather than retried on another model, so a measured
+    precision belongs to the model named.
+
+    Usage is recorded before the answer is validated. A truncated or invalid answer is still a
+    billed call; `messages.parse` raised on those before returning the usage, so they used to
+    vanish from the budget.
+
+    The system prompt is marked for prompt caching: it is the same on every call, so each call
+    after the first in a five-minute window reads it at a fraction of the input price (a tenth on
+    claude-opus-5).
     """
 
     client: Anthropic
     model: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_MODEL", DEFAULT_MODEL))
+    effort: Effort | None = field(default_factory=effort_from_env)
     budget: TokenBudget = field(default_factory=TokenBudget)
-    max_tokens: int = 2048
+    max_tokens: int = DEFAULT_MAX_TOKENS
 
     @property
     def name(self) -> str:
-        return f"anthropic_adjudicator_v1:{self.model}"
+        suffix = f"@{self.effort}" if self.effort else ""
+        return f"anthropic_adjudicator_v1:{self.model}{suffix}"
 
-    def adjudicate(self, left: LoadedUnit, right: LoadedUnit) -> Adjudication | None:
-        self.budget.check()
+    def _system(self) -> list[TextBlockParam]:
+        return [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+
+    def _messages(self, left: LoadedUnit, right: LoadedUnit) -> list[MessageParam]:
         _nonce, message = build_user_message(
             left.unit.location, left.text, right.unit.location, right.text
         )
+        return [{"role": "user", "content": message}]
+
+    def count_input_tokens(self, left: LoadedUnit, right: LoadedUnit) -> int:
+        """The input tokens `adjudicate` would send for this pair, from the free counting
+        endpoint. An estimate that can differ by a few tokens: the nonce is drawn afresh."""
+        return self.client.messages.count_tokens(
+            model=self.model,
+            system=self._system(),
+            output_config={"format": {"type": "json_schema", "schema": json_schema()}},
+            messages=self._messages(left, right),
+        ).input_tokens
+
+    def adjudicate(self, left: LoadedUnit, right: LoadedUnit) -> Adjudication | None:
+        self.budget.check()
+        output_config: OutputConfigParam = {
+            "format": {"type": "json_schema", "schema": json_schema()}
+        }
+        if self.effort is not None:
+            output_config["effort"] = self.effort
 
         try:
-            response = self.client.messages.parse(
+            response = self.client.messages.create(
                 model=self.model,
                 max_tokens=self.max_tokens,
-                system=SYSTEM_PROMPT,
-                output_format=Adjudication,
-                messages=[{"role": "user", "content": message}],
+                system=self._system(),
+                output_config=output_config,
+                messages=self._messages(left, right),
             )
         except Exception:
             return None
 
-        usage = getattr(response, "usage", None)
-        if usage is not None:
-            self.budget.record(
-                getattr(usage, "input_tokens", 0) or 0,
-                getattr(usage, "output_tokens", 0) or 0,
-            )
+        self.budget.record_usage(response.usage)
+        self.budget.stop_reasons[str(response.stop_reason)] += 1
 
-        # A safety refusal is a legitimate outcome, not an exception. Discard and move on.
-        if getattr(response, "stop_reason", None) == "refusal":
+        # A refusal is a legitimate outcome, not an exception; `max_tokens` means the answer was
+        # cut off. Either way there is no verdict to trust. Discard and move on.
+        if response.stop_reason != "end_turn":
             return None
 
-        parsed = getattr(response, "parsed_output", None)
-        if not isinstance(parsed, Adjudication):
+        text = next((block.text for block in response.content if block.type == "text"), None)
+        if text is None:
             return None
-        return parsed
+        try:
+            return Adjudication.model_validate_json(text)
+        except ValidationError:
+            return None
