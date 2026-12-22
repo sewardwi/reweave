@@ -62,7 +62,7 @@ done" below before reading any number here as a product claim.
 - LLM adjudication: strict rubric, JSON schema carrying verdict, consolidation feasibility,
   consolidation advisability and which D16 rule fired, with repository content wrapped in
   nonce-delimited blocks per D11 (`adjudicate/`). It is **not wired into the scan path**. Its
-  only live calls so far are the six bench samples under Measured.
+  only live calls are the bench runs under Measured.
 - `reweave-audit` CLI producing JSON and a self-contained HTML report, with four documented
   exit codes and a `--no-code` flag that omits source excerpts.
 - `ExclusionRule.FRAMEWORK_CONTRACT`, a seventh D16 rule: the duplication *is* an interface a
@@ -234,30 +234,52 @@ done" below before reading any number here as a product claim.
   kloc 3.088, findings/KLOC 1.79 → 3.24. Run 02 refined 2.0 → 2.029 (5.00 → 4.93).
 
 ### Measured
-- **Adjudicator cost on `claude-opus-5`, default effort, corpus v1.4 train.** List prices are
-  $5 / $25 per million input / output tokens, $0.50 per million cache reads and $6.25 per million
-  cache writes. Total spend to date is **$0.11**.
+- **Stage 1 + adjudicator, `claude-opus-5`, default effort, floor 0.55, corpus v1.4 train.**
+  This is the first full live run. It is train only, and the holdout is untouched.
+
+  | Segment | Stage 1 alone (P / R) | With adjudicator (P / R) | TP / FP / FN / TN | Discarded |
+  | --- | --- | --- | --- | --- |
+  | `authored` | 0.644 / 0.509 | **1.000 / 0.421** | 24 / 0 / 33 / 34 | 5 |
+  | `mined` | 0.429 / 1.000 | **1.000 / 0.833** | 10 / 0 / 2 / 68 | 3 |
+  | `tsx` | 0.143 / 1.000 | **1.000 / 1.000** | 2 / 0 / 0 / 30 | 1 |
+  | all | 0.494 / 0.606 | **1.000 / 0.507** | 36 / 0 / 35 / 132 | 9 |
+
+  - All 44 of stage 1's false positives were removed. Zero false positives among 36 called
+    duplicates bounds the false-positive share at about 8% (rule of three, 95%), so precision
+    on train is at least about 0.92, subject to the label caveat below.
+  - The `mined` and `tsx` labels were drafted by Claude and still await owner confirmation, and
+    the adjudicator is Claude. Agreement on those segments partly measures Claude agreeing with
+    itself. The `authored` pairs were built with known answers and are the stronger evidence.
+  - Recall drops because the adjudicator turned down 8 of the 43 duplicates stage 1 had found.
+    It rescued 1 that stage 1 had missed.
+    - Six of the eight carry a D16 exclusion label: the same behaviour, deliberately kept
+      apart. The right answer is "duplicate, leave it, rule X". The model said `not_duplicate`
+      once and `uncertain` three times, and two answers were discarded, as described next.
+    - Five answers ended normally but broke a rule the schema enforces, so they were discarded:
+      either a duplicate verdict that declines consolidation without naming a D16 rule, or a
+      consolidation recommended while a rule applies. The cache does not keep the raw answer,
+      so which rule each one broke is not recorded.
+    - Lost: `dp-diverging-fallback`, `dp-framework-hooks`, `py-d16-migration`,
+      `py-d16-unresolved-plugin`, `ts-d16-diverging-feature`, `ts-sem-debounce`,
+      `mined-axios-005`, `mined-httpx-017`.
+  - If this detector were the one CI gated, it would fail the `authored` recall gate (0.47)
+    and the `mined` recall gate (0.95). Both gates are stage-1 floors (ADR-0020). CI still
+    gates stage 1.
+- **Adjudicator cost, same configuration.** List prices are $5 / $25 per million input /
+  output tokens, $0.50 per million cache reads and $6.25 per million cache writes. Total spend
+  to date is **$1.71**.
   - Free count: a call's input is a median of 2,524 tokens (2,391 to 3,961), and 2,214 of them
-    are the cached system prompt.
-  - Paid sample: 6 pairs, one per segment and label. All six ended `end_turn`, with none
-    truncated. Output averaged 511 tokens (at most 799). One call wrote the cache and five read
-    it. Cost was **$0.0177 per call** on average ($0.0094 to $0.0349), $0.1064 in all.
-  - Five of six verdicts matched the label. `mined-tsx-excalidraw-007` (a non-duplicate) came
-    back `uncertain` and was discarded. Six pairs say nothing about precision.
-  - Projected cost of a full train run, priced at the mean / largest output seen:
-
-    | Floor | Calls | Cost |
-    | --- | --- | --- |
-    | 0.00 | 203 | $3.23 / $4.69 |
-    | 0.50 | 115 | $1.84 / $2.67 |
-    | 0.55 (default) | 104 | $1.67 / $2.42 |
-    | 0.60 | 97 | $1.55 / $2.25 |
-    | 0.70 | 87 | $1.40 / $2.02 |
-
-  - Once the prompt is cached, a call costs about $0.016 (the projection divided by its calls).
-    At that rate, adjudicating every stage-1 finding in a repository the size of excalidraw (607 findings at 0.70) would cost about $10. The plan's Phase 2 target is under
-    $0.50 an audit. Stage 2, a cheaper model or a cap on calls per audit will be needed before
-    stage 3 runs on customer scans.
+    are the cached system prompt. The projection for the full run was $1.67 to $2.42 for 104
+    calls.
+  - Paid sample: 6 pairs, one per segment and label, for $0.1064 ($0.0177 a call, including the
+    one cache write). Output averaged 511 tokens.
+  - Full run: 98 paid calls and 6 from the cache. All 98 ended `end_turn`, with none
+    truncated. It cost **$1.6077, or $0.0164 a call** ($0.0087 to $0.0287). Tokens: 41,274
+    input, 214,758 cache read and 51,206 output, of which 12,209 were thinking.
+  - At $0.016 a call, adjudicating every stage-1 finding in a repository the size of
+    excalidraw (607 findings at 0.70) would cost about $10. The plan's Phase 2 target is under
+    $0.50 an audit, so stage 3 needs stage 2, a cheaper model or a cap on calls before it runs
+    on customer scans. The top 30 findings would cost about $0.49.
 - **Corpus v1.4, train split (203 pairs):**
   - `ast_structural_v1`: `authored` **0.644 / 0.509** (29 / 16 / 28 / 18). The new false positive
     is `py-neg-param-default`: a flipped default is one token, which stage 1 scores 91% similar.
@@ -364,7 +386,9 @@ done" below before reading any number here as a product claim.
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
 - Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.4
   with `ast_structural_v2` is 0.644 on authored pairs, 0.429 on mined code and 0.143 on mined
-  TSX. The gates are stage-1 floors (ADR-0020); each later stage must raise them.
+  TSX. The gates are stage-1 floors (ADR-0020); each later stage must raise them. With the
+  adjudicator added, train is 1.000 / 0.507 overall and 0.421 recall on authored pairs (see
+  Measured). The holdout has not been scored with it.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will

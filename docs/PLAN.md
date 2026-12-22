@@ -234,7 +234,7 @@ Each phase has **action points**, **exit criteria** (gates — do not proceed un
 - [x] tree-sitter parsing for TS/JS + Python; extract function/method code units with spans + content hashes.
 - [x] AST normalization → structural fingerprints; MinHash/LSH candidate generation with a hard candidate budget.
 - [ ] Embedding rerank (model choice behind an interface; cache by content hash in Postgres).
-- [x] LLM adjudication with a strict rubric and JSON schema (verdict, consolidation-feasibility, **consolidation-advisability + which D16 rule fired**, rationale). *(built and unit-tested; first live calls 2026-12-20 on the paid bench, `benchmarks/run_adjudicator_bench.py` — about $0.016 per pair on `claude-opus-5`, about $1.7 for a full train run. Not wired into the scan path. See CHANGELOG.)*
+- [x] LLM adjudication with a strict rubric and JSON schema (verdict, consolidation-feasibility, **consolidation-advisability + which D16 rule fired**, rationale). *(built and unit-tested; first live calls 2026-12-20 on the paid bench, `benchmarks/run_adjudicator_bench.py` — $0.0164 per pair on `claude-opus-5`, $1.61 for the full train run, where it cut stage 1's 44 false positives to 0 at overall recall 0.507 (train). Not wired into the scan path. See CHANGELOG.)*
 - [x] Conservative import/symbol resolution (`engine/resolve/`) → `symbol_refs`, with unresolved references counted, never guessed.
 - [x] Clustering + blast-radius ranking (call sites × recent churn).
 - [x] `reweave-audit` CLI producing JSON + a polished static HTML report. *(no letter grade or Debt Score yet — those are Phase 2 composites and D17 forbids inventing one before its formula is published.)*
