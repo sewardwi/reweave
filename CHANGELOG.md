@@ -72,6 +72,16 @@ done" below before reading any number here as a product claim.
 - Repo-level eval entries for the first two full-repo scans ever run (`benchmarks/repos/`).
 
 ### Changed
+- **Market scan and a proposed positioning ADR.** `docs/product/market-scan-2026-12.md`
+  records the December 2026 market. Since mid-2026, GitHub Code Quality, Qodo and CodeAnt bundle
+  or claim duplicate detection. None found publishes its precision, answers the D16 question, or
+  ships a verified consolidation. Plan §1's "nobody detects AI-specific debt" is corrected, the
+  price anchors are brought up to date, and the risk register gains the bundling risk.
+  [ADR-0021](docs/adr/ADR-0021-positioning-after-market-scan.md) proposes three things for owner
+  decision, and the price is unchanged:
+  - lead with the fix and the measured precision;
+  - test two pricing shapes with design partners;
+  - cap stage 3 at the top 30 findings in the free audit, about $0.49.
 - **The adjudicator's transport, after its first live calls.**
   - It calls `messages.create` with a JSON-schema output format and validates the answer
     itself. `messages.parse` raised on a truncated or malformed answer before the usage could
