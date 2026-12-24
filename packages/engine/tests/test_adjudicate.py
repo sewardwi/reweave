@@ -7,10 +7,14 @@ pinned without spending anything.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
 import pytest
 from anthropic.types import Message
+from numpy.typing import NDArray
 from pydantic import ValidationError
 
 from reweave_engine.adjudicate import (
@@ -395,3 +399,70 @@ class TestStagedDetector:
     def test_the_name_carries_the_floor(self) -> None:
         detector, _ = staged(None, floor=0.6)
         assert detector.name == "ast_structural_v2+fake@0.60"
+
+
+class FixedEmbedder:
+    """Every text gets a fixed vector, so any pair has the cosine the test chooses."""
+
+    name = "fixed"
+    dimensions = 2
+
+    def __init__(self, vectors: dict[str, tuple[float, float]]) -> None:
+        self.vectors = vectors
+
+    def embed(self, texts: Sequence[str]) -> NDArray[np.float32]:
+        rows = np.array([self.vectors[t] for t in texts], dtype=np.float32)
+        return rows / np.linalg.norm(rows, axis=1, keepdims=True)
+
+
+def with_stage_2(
+    cosine: float, embedding_floor: float = 0.7
+) -> tuple[StagedDetector, CountingAdjudicator]:
+    """CLAMP and SLUG: stage 1 rules this pair out, so only stage 2 can forward it."""
+    angle = math.acos(cosine)
+    embedder = FixedEmbedder(
+        {CLAMP.text: (1.0, 0.0), SLUG.text: (math.cos(angle), math.sin(angle))}
+    )
+    adjudicator = CountingAdjudicator(adjudication())
+    detector = StagedDetector(
+        AstStructuralDetector(),
+        adjudicator,
+        name="fake",
+        embedder=embedder,
+        embedding_floor=embedding_floor,
+    )
+    return detector, adjudicator
+
+
+class TestStage2:
+    def test_similar_embeddings_rescue_a_pair_stage_1_drops(self) -> None:
+        detector, adjudicator = with_stage_2(cosine=0.9)
+        finding = detector.judge(CLAMP, SLUG)
+        assert adjudicator.calls == 1
+        assert finding.verdict is Verdict.DUPLICATE
+        assert finding.metrics.embedding is not None
+        assert finding.metrics.embedding.value == pytest.approx(0.9, abs=1e-6)
+        assert finding.metrics.embedding.method == "cosine:fixed"
+
+    def test_below_the_embedding_floor_costs_nothing_but_is_measured(self) -> None:
+        detector, adjudicator = with_stage_2(cosine=0.5)
+        finding = detector.judge(CLAMP, SLUG)
+        assert adjudicator.calls == 0
+        assert finding.verdict is Verdict.NOT_DUPLICATE
+        assert finding.metrics.embedding is not None
+        assert finding.metrics.embedding.value == pytest.approx(0.5, abs=1e-6)
+
+    def test_stage_2_never_stops_what_stage_1_forwards(self) -> None:
+        adjudicator = CountingAdjudicator(adjudication())
+        embedder = FixedEmbedder({CLAMP.text: (1.0, 0.0), BOUND.text: (-1.0, 0.0)})
+        detector = StagedDetector(
+            AstStructuralDetector(), adjudicator, name="fake", embedder=embedder
+        )
+        finding = detector.judge(CLAMP, BOUND)
+        assert adjudicator.calls == 1
+        assert finding.metrics.embedding is not None
+        assert finding.metrics.embedding.value == 0.0, "a negative cosine is reported as 0"
+
+    def test_the_name_carries_the_embedder_and_both_floors(self) -> None:
+        detector, _ = with_stage_2(cosine=0.9, embedding_floor=0.75)
+        assert detector.name == "ast_structural_v2+fixed@0.75+fake@0.55"

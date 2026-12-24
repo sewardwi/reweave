@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,9 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 
 from reweave_engine.embed import (
+    CachedEmbedder,
     Config,
+    DiskVectorStore,
     Embedder,
     Encoder,
     JinaCodeEmbedder,
@@ -191,6 +194,66 @@ class TestEmbedder:
 
     def test_no_texts_is_an_empty_matrix(self) -> None:
         assert tiny_embedder(batch_tokens=8, workers=1).embed([]).shape == (0, TINY.hidden)
+
+
+class CountingEmbedder:
+    """Deterministic vectors from the text's hash; counts what it is asked to embed."""
+
+    def __init__(self, name: str = "counting") -> None:
+        self.name = name
+        self.dimensions = 4
+        self.asked: list[str] = []
+
+    def embed(self, texts: Sequence[str]) -> NDArray[np.float32]:
+        self.asked.extend(texts)
+        out = np.zeros((len(texts), self.dimensions), dtype=np.float32)
+        for row, text in enumerate(texts):
+            seed = int.from_bytes(hashlib.sha256(text.encode()).digest()[:8])
+            vector = np.random.default_rng(seed).standard_normal(self.dimensions)
+            out[row] = vector / np.linalg.norm(vector)
+        return out
+
+
+class TestCache:
+    def test_embeds_each_text_once_and_keeps_input_order(self, tmp_path: Path) -> None:
+        inner = CountingEmbedder()
+        cached = CachedEmbedder(inner, DiskVectorStore(tmp_path, dimensions=4))
+        first = cached.embed(["a", "b", "a"])
+        again = cached.embed(["b", "c", "a"])
+        assert inner.asked == ["a", "b", "c"]
+        assert (cached.hits, cached.misses) == (2, 3)
+        assert np.array_equal(first[0], first[2])
+        assert np.array_equal(again[0], first[1])
+        assert np.array_equal(again[2], first[0])
+        assert isinstance(cached, Embedder)
+
+    def test_survives_a_restart_and_stores_no_text(self, tmp_path: Path) -> None:
+        CachedEmbedder(CountingEmbedder(), DiskVectorStore(tmp_path, dimensions=4)).embed(["x"])
+        inner = CountingEmbedder()
+        CachedEmbedder(inner, DiskVectorStore(tmp_path, dimensions=4)).embed(["x"])
+        assert inner.asked == []
+        stored = [p for p in tmp_path.rglob("*") if p.is_file()]
+        assert len(stored) == 1
+        assert stored[0].suffix == ".npy"
+        assert b"x" not in stored[0].read_bytes()[-16:]
+
+    def test_another_model_never_reads_these_vectors(self, tmp_path: Path) -> None:
+        store = DiskVectorStore(tmp_path, dimensions=4)
+        CachedEmbedder(CountingEmbedder("model-a"), store).embed(["x"])
+        other = CountingEmbedder("model-b")
+        CachedEmbedder(other, store).embed(["x"])
+        assert other.asked == ["x"]
+
+    def test_a_damaged_entry_is_recomputed_not_trusted(self, tmp_path: Path) -> None:
+        CachedEmbedder(CountingEmbedder(), DiskVectorStore(tmp_path, dimensions=4)).embed(["x"])
+        (entry,) = [p for p in tmp_path.rglob("*.npy")]
+        entry.write_bytes(b"not a vector")
+        inner = CountingEmbedder()
+        cached = CachedEmbedder(inner, DiskVectorStore(tmp_path, dimensions=4))
+        vector = cached.embed(["x"])
+        assert inner.asked == ["x"]
+        assert np.allclose(np.linalg.norm(vector), 1.0)
+        assert not list(tmp_path.rglob("*.part"))
 
 
 class TestWeights:
