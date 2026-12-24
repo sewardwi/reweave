@@ -2,6 +2,7 @@
 
 - **Status:** Accepted, 2026-12-23. The owner chose the model after the bake-off below. How to
   run it is still open; it is settled by the stage-2 PR against the criteria under "Runtime".
+  *Runtime outcome recorded 2026-12-23 at the end of this ADR, for owner review.*
 - **Date:** 2026-12-23
 - **Relates to:** [ADR-0005](ADR-0005-three-stage-detection.md) (stage 2 is the embedding
   rerank), [ADR-0010](ADR-0010-derived-data-only.md) (embeddings are derived data),
@@ -132,6 +133,49 @@ built against.
   in the top 30) on a larger corpus.
 - The repo eval shows stage 2 forwarding mostly noise on real code.
 - The runtime criteria above cannot be met.
+
+## Runtime outcome, 2026-12-23 (stage-2 embedder PR)
+
+This section settles the question the ADR left open. It does not change the decision.
+
+**Neither ONNX path met criterion 2.** Our own export from the pinned weights ran at about 5
+functions/s, no better than Jina's. In a profile, 78% of the time went to matrix products.
+onnxruntime's CPU kernels do not use Apple's matrix hardware. NumPy 2.x hands the same products
+to Accelerate, which measured 990 GFLOP/s on this machine. Core ML managed 1.6 functions/s,
+because it cannot take variable-length input.
+
+**The PR takes a path the table above did not list.** It rewrites the architecture as a NumPy
+forward pass, about 200 lines (`packages/engine/src/reweave_engine/embed/model.py`), which loads
+the pinned safetensors. The ADR said a PyTorch fallback would come back to the owner rather than
+be adopted silently. In the same spirit, this path is flagged in the PR for the owner to accept
+or reject.
+
+Each criterion was measured on an M1 Pro with NumPy 2.5.5:
+
+| Criterion | Result |
+|---|---|
+| 1. Cosine ≥ 0.999 against the reference on every train function | **Minimum 1.000000** over 357 functions, both sides of the 203 train pairs, deduplicated. A test also pins the four golden snippets, including one truncated at 2,048 tokens. CI fetches the weights so that test runs on every PR. |
+| 2. ≥ 30 functions/s | **56.8 functions/s** with 4 batches in parallel (the default), and 24.4 with one. Six workers reach 58.1. |
+| 3. No model-repository code in a scan | None runs. The repository's Python is never downloaded. Tests check our forward pass against a plain float64 transcription of the reference module. |
+| 4. Weights pinned by sha256; dependencies justified | `model.safetensors` and `tokenizer.json` are pinned at `516f4ba`. New dependencies: `numpy`, `safetensors`, `tokenizers<1`. |
+
+**Memory.** Loading peaks at 1.05 GB. With every function at the 2,048-token cap, the peak is
+2.2 GB with 4 workers. Attention runs in groups of heads capped at 32 MB of scores per batch.
+Computing all heads at once peaked at 7.0 GB with 8 workers, and was also slower.
+
+**Weight distribution.** The CLI downloads both files from Hugging Face at the pinned revision on
+first use. Each file is verified by sha256 before it is kept, so an interrupted or altered
+download is never used. Nothing is uploaded: the files are public and fetched by revision. A
+mirror we host is deferred until the files move or disappear. Apache-2.0 allows one.
+
+What the owner is accepting with this path:
+
+- **We own the forward pass.** A bug in it is ours, not a library's. The golden test in CI is
+  the guard.
+- **Throughput was measured on macOS only.** Hosted workers run Linux, where NumPy uses OpenBLAS.
+  The stage-2 scan PR measures throughput on the worker image before stage 2 is enabled there.
+- Any change to what the forward pass computes must bump `IMPLEMENTATION` in `embed/jina.py`.
+  That string is part of the embedder's name, which keys cached vectors.
 
 ---
 
