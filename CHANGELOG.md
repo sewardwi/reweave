@@ -72,6 +72,16 @@ done" below before reading any number here as a product claim.
 - Repo-level eval entries for the first two full-repo scans ever run (`benchmarks/repos/`).
 
 ### Changed
+- **Stage-2 embedding model chosen** ([ADR-0022](docs/adr/ADR-0022-stage-2-embedding-model.md)):
+  jina-embeddings-v2-base-code, Apache-2.0, run locally. Nothing is built yet.
+  - **Bake-off.** It ran on the 97 train pairs stage 1 does not forward, which hold 27
+    duplicates. Four local models were compared with three API models on free tiers, for $0.
+    The code models span AUC 0.66–0.73 and find 9–13 duplicates in the top 30, against 8.4 by
+    chance. The paid APIs were no better than the best local model.
+  - **Why local.** It adds no model provider, so `SECURITY.md` is unchanged and the local CLI
+    stays offline.
+  - **Runtime is open.** Jina's ONNX export matches PyTorch exactly but runs at 5–11 functions a
+    second. The stage-2 PR must reach 30 a second without running model-repository code.
 - **Market scan and a proposed positioning ADR.** `docs/product/market-scan-2026-12.md`
   records the December 2026 market. Since mid-2026, GitHub Code Quality, Qodo and CodeAnt bundle
   or claim duplicate detection. None found publishes its precision, answers the D16 question, or
