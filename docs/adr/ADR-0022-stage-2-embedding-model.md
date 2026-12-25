@@ -2,7 +2,7 @@
 
 - **Status:** Accepted, 2026-12-23. The owner chose the model after the bake-off below. How to
   run it is still open; it is settled by the stage-2 PR against the criteria under "Runtime".
-  *Runtime outcome recorded 2026-12-23 at the end of this ADR, for owner review.*
+  *Runtime outcome recorded 2026-12-23 at the end of this ADR; the owner accepted it 2026-12-25.*
 - **Date:** 2026-12-23
 - **Relates to:** [ADR-0005](ADR-0005-three-stage-detection.md) (stage 2 is the embedding
   rerank), [ADR-0010](ADR-0010-derived-data-only.md) (embeddings are derived data),
@@ -147,7 +147,7 @@ because it cannot take variable-length input.
 **The PR takes a path the table above did not list.** It rewrites the architecture as a NumPy
 forward pass, about 200 lines (`packages/engine/src/reweave_engine/embed/model.py`), which loads
 the pinned safetensors. The ADR said a PyTorch fallback would come back to the owner rather than
-be adopted silently. In the same spirit, this path is flagged in the PR for the owner to accept
+be adopted silently. In the same spirit, this path was flagged in the PR for the owner to accept
 or reject.
 
 Each criterion was measured on an M1 Pro with NumPy 2.5.5:
@@ -168,7 +168,7 @@ first use. Each file is verified by sha256 before it is kept, so an interrupted 
 download is never used. Nothing is uploaded: the files are public and fetched by revision. A
 mirror we host is deferred until the files move or disappear. Apache-2.0 allows one.
 
-What the owner is accepting with this path:
+**Accepted by the owner on 2026-12-25.** What that acceptance covers:
 
 - **We own the forward pass.** A bug in it is ours, not a library's. The golden test in CI is
   the guard.
