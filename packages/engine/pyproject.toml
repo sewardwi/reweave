@@ -5,7 +5,10 @@ description = "Reweave analysis engine — parsing, fingerprinting, detection. N
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "anthropic>=0.122",
+  "numpy>=2.0",            # stage-2 forward pass; 2.x uses Accelerate on macOS (ADR-0022)
   "reweave-shared",
+  "safetensors>=0.4",      # loads the pinned weights as data only; no pickle, no code
+  "tokenizers>=0.22,<1",   # the model's own tokenizer; 1.0 dropped Tokenizer.encode
   "tree-sitter>=0.26.0",
   "tree-sitter-javascript>=0.25.0",
   "tree-sitter-python>=0.25.0",
