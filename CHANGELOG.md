@@ -8,6 +8,46 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **Stage 2 in the pipeline** (`adjudicate/staged.py`, `embed/cache.py`, ADR-0022).
+  - `StagedDetector` takes an optional embedder. A pair that stage 1 drops still reaches the
+    adjudicator if its code embeddings have a cosine similarity of at least
+    `embedding_floor`. Stage 2 only adds pairs; it never stops one that stage 1 forwards.
+  - Every screened pair records its embedding similarity as a `Measurement` tagged
+    `cosine:<embedder>` (D17). A negative cosine is reported as 0.
+  - The default floor is 0.70, chosen on train. Down to 0.70, the pairs stage 2 adds are
+    duplicates about as often as stage 1's own shortlist (41% against 42%); below it, half as
+    often.
+  - On train, stage 2 at 0.70 lifts the authored duplicates that reach the adjudicator from
+    30 of 57 to 54 of 57. It adds 59 calls, about $0.97 at the mean measured cost. That count
+    is a ceiling on recall, not recall: precision and recall need a paid run, which has not
+    been made.
+  - `CachedEmbedder` with `DiskVectorStore` caches vectors by a sha256 of the model's name and
+    the text, one `.npy` per vector, written atomically. A damaged entry is recomputed, never
+    trusted. It stores no text. The Postgres store for hosted scans comes with the scan wiring.
+- **Stage-2 reach bench** (`benchmarks/run_stage2_bench.py`). Free and train-only. For each
+  embedding floor it prints how many pairs reach the adjudicator, how many of each segment's
+  duplicates are among them, and the cost at the mean of the paid calls on file. It uses
+  `StagedDetector.reaches_stage_3` itself, so it measures the detector's own gate.
+  `run_adjudicator_bench.py --embedding-floor F` adds stage 2 to the estimate and to paid runs.
+- **Stage-2 embedder** (`packages/engine/src/reweave_engine/embed/`, ADR-0022). This is the
+  model that stage 2 will rerank with. Nothing calls it yet. Gating, the cache and scan
+  candidates come in the next two PRs, so detection and the bench are unchanged.
+  - `JinaCodeEmbedder` runs jina-embeddings-v2-base-code at `516f4ba` locally. It turns each
+    function into a 768-dimensional unit vector, truncating at 2,048 tokens. No third party
+    sees code.
+  - The forward pass is our own NumPy rewrite of the architecture. Neither ONNX export reached
+    the ADR's 30 functions/s; this runs at 56.8 on an M1 Pro with 4 batches in parallel. On all
+    357 train functions it matches the PyTorch reference at cosine 1.000000.
+  - Attention runs in groups of heads capped at 32 MB per batch, which keeps the worst case at
+    2.2 GB.
+  - `ensure_weights` downloads the two pinned files from Hugging Face on first use. Each is
+    verified by sha256 before it is kept. `verify` refuses to load anything else.
+  - The golden test compares our vectors with ones the PyTorch reference produced. CI fetches
+    the weights (cached by pin) so that test runs on every PR; locally it skips when the weights
+    are absent.
+  - New dependencies: `numpy` (the forward pass; 2.x uses Accelerate on macOS), `safetensors`
+    (weights as data, no pickle) and `tokenizers<1` (the model's tokenizer; 1.0 removed
+    `Tokenizer.encode`).
 - **Adjudicator pair bench** (`benchmarks/run_adjudicator_bench.py`). Runs stage 1 and then the
   LLM adjudicator on the pairs that stage 1 shortlists, against the train split only. It is not
   in CI or `make check`, because every call costs money. The script has three modes:
