@@ -35,6 +35,17 @@ jobs:
       - name: typecheck (strict)
         run: uv run pyright
 
+      # The stage-2 golden test checks our forward pass against vectors from the PyTorch
+      # reference. It needs the pinned weights (322 MB), and tests never download, so CI
+      # fetches them here, verified by sha256 and cached until the pins in weights.py change.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/reweave/models
+          key: stage2-weights-${{ hashFiles('packages/engine/src/reweave_engine/embed/weights.py') }}
+
+      - name: stage-2 weights (sha256-verified)
+        run: uv run python -c "from reweave_engine.embed import ensure_weights; ensure_weights()"
+
       - name: tests
         run: uv run pytest
 

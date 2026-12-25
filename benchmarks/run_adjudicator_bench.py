@@ -29,6 +29,11 @@ Usage:
     python benchmarks/run_adjudicator_bench.py --estimate
     python benchmarks/run_adjudicator_bench.py --sample 6 --max-usd 2 [--effort low]
     python benchmarks/run_adjudicator_bench.py --max-usd 8 [--floor 0.55]
+    python benchmarks/run_adjudicator_bench.py --max-usd 3 --embedding-floor 0.70
+
+``--embedding-floor`` adds stage 2 (ADR-0022): a pair stage 1 drops still reaches the
+adjudicator if its code embeddings are at least that similar. ``run_stage2_bench.py`` shows,
+for free, how many calls each floor adds and how many duplicates they bring.
 """
 
 from __future__ import annotations
@@ -43,8 +48,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from corpus_schema import CACHE_ROOT, LabeledPair, Split, load_corpus
+from corpus_schema import CACHE_ROOT, Advisability, LabeledPair, PairLabel, Split, load_corpus
 from run_bench import SEGMENTS, Scores, combine, score_segments, to_loaded_unit
+from run_stage2_bench import bench_embedder
 
 from reweave_engine.adjudicate import (
     SYSTEM_PROMPT,
@@ -54,7 +60,7 @@ from reweave_engine.adjudicate import (
     StagedDetector,
     json_schema,
 )
-from reweave_engine.adjudicate.staged import DEFAULT_FLOOR
+from reweave_engine.adjudicate.staged import DEFAULT_EMBEDDING_FLOOR, DEFAULT_FLOOR
 from reweave_engine.detector import LoadedUnit
 from reweave_engine.structural import AstStructuralDetector
 from reweave_shared import Finding, Verdict
@@ -105,8 +111,9 @@ PRICES: Final[dict[str, Price]] = {
 
 @dataclass(frozen=True)
 class CallRecord:
-    """One billed call, as cached. No code and no rationale: only what the cost report needs
-    and the validated verdict."""
+    """One billed call, as cached: what the cost report needs, the validated verdict, and why a
+    discarded answer was discarded. ``discard`` is one of our own messages, never the model's
+    text; answers cached before it was recorded load with ``None``."""
 
     model: str
     effort: str | None
@@ -118,6 +125,7 @@ class CallRecord:
     thinking_tokens: int
     cost_usd: float
     adjudication: dict[str, Any] | None
+    discard: str | None = None
 
 
 class CapReached(RuntimeError):
@@ -193,6 +201,7 @@ class MeteredAdjudicator:
             budget.thinking_tokens,
             budget.stop_reasons.copy(),
         )
+        discards_before = self.inner.discards.copy()
         result = self.inner.adjudicate(left, right)
         if budget.calls == before[0]:
             msg = "the API call failed before anything was billed (key, network or model id?)"
@@ -203,6 +212,7 @@ class MeteredAdjudicator:
         cache_read = budget.cache_read_tokens - before[3]
         output = budget.output_tokens - before[4]
         [stop_reason] = list((budget.stop_reasons - before[6]).elements())
+        discard = next((self.inner.discards - discards_before).elements(), None)
         record = CallRecord(
             model=self.inner.model,
             effort=self.inner.effort,
@@ -219,6 +229,7 @@ class MeteredAdjudicator:
                 output_tokens=output,
             ),
             adjudication=None if result is None else result.model_dump(mode="json"),
+            discard=discard,
         )
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(asdict(record), indent=1), encoding="utf-8")
@@ -231,11 +242,6 @@ def _verdict(record: CallRecord) -> Adjudication | None:
     if record.adjudication is None:
         return None
     return Adjudication.model_validate(record.adjudication)
-
-
-def reaches_stage_3(screened: Finding, floor: float) -> bool:
-    """`StagedDetector.reaches_stage_3` at a floor of the caller's choosing."""
-    return screened.verdict is Verdict.DUPLICATE or screened.metrics.structural.value >= floor
 
 
 def segment_of(pair: LabeledPair) -> str:
@@ -261,15 +267,16 @@ def stratified_sample(pairs: list[LabeledPair], size: int) -> list[LabeledPair]:
 
 
 def screen(
-    structural: AstStructuralDetector, pairs: list[LabeledPair]
+    staged: StagedDetector, pairs: list[LabeledPair]
 ) -> list[tuple[LabeledPair, LoadedUnit, LoadedUnit, Finding]]:
+    """Stages 1 and 2 on every pair. Free: nothing here calls the adjudicator."""
     out: list[tuple[LabeledPair, LoadedUnit, LoadedUnit, Finding]] = []
     for pair in pairs:
         left, right = (
             to_loaded_unit(pair.left, pair, "left"),
             to_loaded_unit(pair.right, pair, "right"),
         )
-        out.append((pair, left, right, structural.judge(left, right)))
+        out.append((pair, left, right, staged.screen(left, right)))
     return out
 
 
@@ -309,9 +316,13 @@ def projected_usd(price: Price, counted: list[int], prefix: int, output_tokens: 
     )
 
 
-def estimate(adjudicator: AnthropicAdjudicator, price: Price, pairs: list[LabeledPair]) -> None:
-    structural = AstStructuralDetector()
-    screened = screen(structural, pairs)
+def estimate(
+    staged: StagedDetector,
+    adjudicator: AnthropicAdjudicator,
+    price: Price,
+    pairs: list[LabeledPair],
+) -> None:
+    screened = screen(staged, pairs)
     print(f"  counting input tokens for {len(screened)} train pairs (free)...", flush=True)
     counted = [adjudicator.count_input_tokens(left, right) for _, left, right, _ in screened]
     seen = measured(adjudicator.model, adjudicator.effort)
@@ -332,10 +343,11 @@ def estimate(adjudicator: AnthropicAdjudicator, price: Price, pairs: list[Labele
     )
     print("\n  floor   calls   projected cost (mean output / max output)")
     for floor in ESTIMATE_FLOORS:
+        staged.floor = floor
         chosen = [
             tokens
             for (_, _, _, finding), tokens in zip(screened, counted, strict=True)
-            if reaches_stage_3(finding, floor)
+            if staged.reaches_stage_3(finding)
         ]
         mean_usd = projected_usd(price, chosen, seen.cached_prefix, mean_output)
         high_usd = projected_usd(price, chosen, seen.cached_prefix, max(seen.outputs))
@@ -344,6 +356,74 @@ def estimate(adjudicator: AnthropicAdjudicator, price: Price, pairs: list[Labele
         "\n  Assumes one unbroken run, so the cached prompt stays warm. Output is the uncertain"
         "\n  part: it is projected from the calls measured so far, at this model and effort."
     )
+
+
+def discard_counts(records: list[CallRecord]) -> dict[str, int]:
+    """Why answers were discarded, most common first. Cached answers from before reasons were
+    recorded have none and are not counted."""
+    counts: dict[str, int] = defaultdict(int)
+    for record in records:
+        if record.discard is not None:
+            counts[record.discard] += 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+@dataclass(frozen=True)
+class AdviceScores:
+    """The D16 answer, scored on the labelled duplicates the detector called duplicate.
+
+    A duplicate the detector missed has no advice to score, so it is left out rather than counted
+    as a correct "leave it alone". ``unsafe`` is the number that matters: consolidation
+    recommended on code labelled leave-alone is the PR the restraint law (6) forbids.
+    """
+
+    called: int
+    agreed: int
+    unsafe: list[str]
+    over_cautious: list[str]
+    declined_together: int
+    same_rule: int
+
+
+def score_advice(judged: list[tuple[LabeledPair, Finding]]) -> AdviceScores:
+    called = agreed = declined_together = same_rule = 0
+    unsafe: list[str] = []
+    over_cautious: list[str] = []
+    for pair, finding in judged:
+        advice = finding.advice
+        if (
+            pair.label is not PairLabel.DUPLICATE
+            or finding.verdict is not Verdict.DUPLICATE
+            or advice is None
+        ):
+            continue
+        called += 1
+        should = pair.should_consolidate is Advisability.CONSOLIDATE
+        if advice.recommended == should:
+            agreed += 1
+            if not should:
+                declined_together += 1
+                same_rule += advice.exclusion is pair.exclusion
+        elif advice.recommended:
+            unsafe.append(pair.pair_id)
+        else:
+            over_cautious.append(pair.pair_id)
+    return AdviceScores(
+        called=called,
+        agreed=agreed,
+        unsafe=sorted(unsafe),
+        over_cautious=sorted(over_cautious),
+        declined_together=declined_together,
+        same_rule=same_rule,
+    )
+
+
+def report_advice(advice: AdviceScores) -> None:
+    print(f"\n  D16 advice on the {advice.called} labelled duplicates called duplicate")
+    print(f"    agreed          {advice.agreed} of {advice.called}")
+    for label, ids in (("unsafe", advice.unsafe), ("over-cautious", advice.over_cautious)):
+        print(f"    {label:<15} {len(ids)}  {', '.join(ids)}".rstrip())
+    print(f"    same rule       {advice.same_rule} of the {advice.declined_together} both declined")
 
 
 def report_calls(metered: MeteredAdjudicator) -> dict[str, object]:
@@ -366,6 +446,9 @@ def report_calls(metered: MeteredAdjudicator) -> dict[str, object]:
     }
     costs = [record.cost_usd for record in records]
     print(f"  stops      {dict(sorted(stops.items()))}")
+    discards = discard_counts([*records, *metered.cached])
+    if discards:
+        print("  discarded  " + "; ".join(f"{n} x {reason}" for reason, n in discards.items()))
     print(
         f"  tokens     input {totals['input_tokens']:,}  cache write "
         f"{totals['cache_write_tokens']:,}  cache read {totals['cache_read_tokens']:,}  "
@@ -379,6 +462,7 @@ def report_calls(metered: MeteredAdjudicator) -> dict[str, object]:
         "paid_calls": len(records),
         "cached_calls": len(metered.cached),
         "stop_reasons": dict(stops),
+        "discards": discards,
         **totals,
         "spent_usd": round(metered.spent_usd, 6),
     }
@@ -390,9 +474,8 @@ def run_sample(
     pairs: list[LabeledPair],
     size: int,
 ) -> dict[str, object]:
-    structural = AstStructuralDetector()
     shortlisted = [
-        pair for pair, _, _, finding in screen(structural, pairs) if staged.reaches_stage_3(finding)
+        pair for pair, _, _, finding in screen(staged, pairs) if staged.reaches_stage_3(finding)
     ]
     chosen = stratified_sample(shortlisted, size)
     print(
@@ -420,7 +503,8 @@ def run_sample(
 def run_full(
     staged: StagedDetector, metered: MeteredAdjudicator, pairs: list[LabeledPair]
 ) -> dict[str, object]:
-    by_segment = score_segments(staged, pairs, Split.TRAIN)
+    judged: list[tuple[LabeledPair, Finding]] = []
+    by_segment = score_segments(staged, pairs, Split.TRAIN, judged=judged)
     overall = combine(list(by_segment.values()))
     print("  segment  pairs   precision   recall   TP  FP  FN  TN  discarded")
     for name, scores in [*by_segment.items(), ("all", overall)]:
@@ -429,8 +513,11 @@ def run_full(
             f"{scores.true_positives:3d} {scores.false_positives:3d} {scores.false_negatives:3d} "
             f"{scores.true_negatives:3d}  {scores.discarded_uncertain:9d}"
         )
+    advice = score_advice(judged)
+    report_advice(advice)
     return {
         "segments": {name: _scores_json(s) for name, s in by_segment.items()},
+        "advice": asdict(advice),
         **report_calls(metered),
     }
 
@@ -448,6 +535,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="model id (default: ANTHROPIC_MODEL, else the engine's)")
     parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--floor", type=float, default=DEFAULT_FLOOR)
+    parser.add_argument(
+        "--embedding-floor", type=float, help="add stage 2 at this cosine floor (default: off)"
+    )
     parser.add_argument("--json", type=Path, help="write the result here")
     args = parser.parse_args(argv)
 
@@ -465,17 +555,25 @@ def main(argv: list[str] | None = None) -> int:
 
     pairs = load_corpus(Split.TRAIN)
     print(f"\n  adjudicator  {adjudicator.name}  (max_tokens {adjudicator.max_tokens:,})")
-    if args.estimate:
-        estimate(adjudicator, price, pairs)
-        return 0
-    if args.max_usd is None:
+    if not args.estimate and args.max_usd is None:
         print("a paid run needs --max-usd", file=sys.stderr)
         return 2
 
-    metered = MeteredAdjudicator(adjudicator, price, max_usd=args.max_usd)
+    metered = MeteredAdjudicator(adjudicator, price, max_usd=args.max_usd or 0.0)
+    embedder = None if args.embedding_floor is None else bench_embedder()
     staged = StagedDetector(
-        AstStructuralDetector(), metered, name=adjudicator.name, floor=args.floor
+        AstStructuralDetector(),
+        metered,
+        name=adjudicator.name,
+        floor=args.floor,
+        embedder=embedder,
+        embedding_floor=args.embedding_floor or DEFAULT_EMBEDDING_FLOOR,
     )
+    if embedder:
+        print(f"  stage 2      {embedder.name} at {staged.embedding_floor:.2f}")
+    if args.estimate:
+        estimate(staged, adjudicator, price, pairs)
+        return 0
     print(f"  cap          ${args.max_usd:.2f}\n")
     try:
         result = (

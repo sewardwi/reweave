@@ -26,9 +26,15 @@ from reweave_engine.adjudicate.schema import (
     Confidence,
     json_schema,
 )
-from reweave_engine.adjudicate.staged import DEFAULT_FLOOR, StagedDetector
+from reweave_engine.adjudicate.staged import (
+    DEFAULT_EMBEDDING_FLOOR,
+    DEFAULT_FLOOR,
+    StagedDetector,
+    embedding_similarity,
+)
 
 __all__ = [
+    "DEFAULT_EMBEDDING_FLOOR",
     "DEFAULT_FLOOR",
     "DEFAULT_MAX_TOKENS",
     "DEFAULT_MODEL",
@@ -46,6 +52,7 @@ __all__ = [
     "TokenBudget",
     "build_user_message",
     "effort_from_env",
+    "embedding_similarity",
     "json_schema",
     "to_finding",
 ]

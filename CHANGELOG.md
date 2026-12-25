@@ -8,6 +8,73 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **The D16 answer is scored, and the adjudicator is told how to give it** (`adjudicate/`,
+  `benchmarks/run_adjudicator_bench.py`, corpus v1.5). No new paid run yet: the numbers below
+  are the first paid run, re-scored for free from its cached answers.
+  - The adjudicator bench now scores advice on the labelled duplicates it called duplicate:
+    agreed, *unsafe* (consolidation recommended on code labelled leave-alone, the PR law 6
+    forbids), over-cautious, and whether a shared decline names the same rule. A duplicate it
+    missed has no advice and is not counted. Baseline: **29 of 36 agreed, 3 unsafe, 4
+    over-cautious, 19 of 21 declines named the same rule.**
+  - Two of the three unsafe answers came from the bench, not the model. Every authored side was
+    shown as `src/left.py` beside `src/right.py`, so `d16-cross-service-config` (labelled
+    cross_boundary, notes: `services/billing` and `services/search`) looked like one package,
+    and the model said so. On the two mined cross_boundary pairs, which carry their real
+    paths, it named cross_boundary both times. **Corpus v1.5** gives the ten authored D16 sides whose notes say
+    where they live that path: six in train, four in the holdout, by one rule for both splits.
+    Labels are unchanged, and stage 1 reads only the extension, so every gate number holds.
+  - Every discarded answer is now counted by why: the D16 rule it broke (the validator's own
+    message), the field that failed, or the stop reason. The reason never includes the model's
+    text, which can quote code. The bench stores it with each cached call.
+  - The prompt now says that a reason to keep two units apart never makes them less the same,
+    that a path is evidence for question 2, and that every decline names exactly one rule: doubt
+    about a rewrite's safety is unresolved_call_sites, lost readability is requires_flag_param.
+    It spells out the three valid answer shapes; a test checks each one validates. The old
+    prompt asked for declines on readability and on doubt without saying which rule to name, and
+    the validator discards a decline that names none. That is the likely cause of the first
+    run's five rule-breaking answers; the next run will record which rule each broke.
+  - Projected cost of the next full train run, with this prompt and stage 2 at 0.70: 163 calls,
+    $2.87 at the mean measured output ($5.06 if every answer were as long as the longest).
+- **Stage 2 in the pipeline** (`adjudicate/staged.py`, `embed/cache.py`, ADR-0022).
+  - `StagedDetector` takes an optional embedder. A pair that stage 1 drops still reaches the
+    adjudicator if its code embeddings have a cosine similarity of at least
+    `embedding_floor`. Stage 2 only adds pairs; it never stops one that stage 1 forwards.
+  - Every screened pair records its embedding similarity as a `Measurement` tagged
+    `cosine:<embedder>` (D17). A negative cosine is reported as 0.
+  - The default floor is 0.70, chosen on train. Down to 0.70, the pairs stage 2 adds are
+    duplicates about as often as stage 1's own shortlist (41% against 42%); below it, half as
+    often.
+  - On train, stage 2 at 0.70 lifts the authored duplicates that reach the adjudicator from
+    30 of 57 to 54 of 57. It adds 59 calls, about $0.97 at the mean measured cost. That count
+    is a ceiling on recall, not recall: precision and recall need a paid run, which has not
+    been made.
+  - `CachedEmbedder` with `DiskVectorStore` caches vectors by a sha256 of the model's name and
+    the text, one `.npy` per vector, written atomically. A damaged entry is recomputed, never
+    trusted. It stores no text. The Postgres store for hosted scans comes with the scan wiring.
+- **Stage-2 reach bench** (`benchmarks/run_stage2_bench.py`). Free and train-only. For each
+  embedding floor it prints how many pairs reach the adjudicator, how many of each segment's
+  duplicates are among them, and the cost at the mean of the paid calls on file. It uses
+  `StagedDetector.reaches_stage_3` itself, so it measures the detector's own gate.
+  `run_adjudicator_bench.py --embedding-floor F` adds stage 2 to the estimate and to paid runs.
+- **Stage-2 embedder** (`packages/engine/src/reweave_engine/embed/`, ADR-0022). This is the
+  model that stage 2 will rerank with. Nothing calls it yet. Gating, the cache and scan
+  candidates come in the next two PRs, so detection and the bench are unchanged.
+  - `JinaCodeEmbedder` runs jina-embeddings-v2-base-code at `516f4ba` locally. It turns each
+    function into a 768-dimensional unit vector, truncating at 2,048 tokens. No third party
+    sees code.
+  - The forward pass is our own NumPy rewrite of the architecture. Neither ONNX export reached
+    the ADR's 30 functions/s; this runs at 56.8 on an M1 Pro with 4 batches in parallel. On all
+    357 train functions it matches the PyTorch reference at cosine 1.000000.
+  - Attention runs in groups of heads capped at 32 MB per batch, which keeps the worst case at
+    2.2 GB.
+  - `ensure_weights` downloads the two pinned files from Hugging Face on first use. Each is
+    verified by sha256 before it is kept. `verify` refuses to load anything else.
+  - The golden test compares our vectors with ones the PyTorch reference produced. CI fetches
+    the weights (cached by pin) so that test runs on every PR; locally it skips when the weights
+    are absent.
+  - New dependencies: `numpy` (the forward pass; 2.x uses Accelerate on macOS), `safetensors`
+    (weights as data, no pickle) and `tokenizers<1` (the model's tokenizer; 1.0 removed
+    `Tokenizer.encode`).
 - **Adjudicator pair bench** (`benchmarks/run_adjudicator_bench.py`). Runs stage 1 and then the
   LLM adjudicator on the pairs that stage 1 shortlists, against the train split only. It is not
   in CI or `make check`, because every call costs money. The script has three modes:
@@ -401,7 +468,13 @@ done" below before reading any number here as a product claim.
   MinHash signatures are now the largest stage (27 s of the Python backend's 41 s), pure Python.
 
 ### Not yet done (Phase 1 exit criteria, none met)
-- **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
+- **Embedding rerank (D5 stage 2) runs on the pair bench only.** Scans do not use it yet, and
+  finding candidate pairs across a whole repository needs a per-scan budget: a cosine floor
+  alone does not bound how many pairs a large repository sends on.
+- **Two D16 rules rest on facts no stage is shown.** `diverged_history` needs git history and
+  `unresolved_call_sites` needs resolved call sites. The adjudicator sees two snippets and
+  their paths, so it can name those rules only by inference from the code. The engine computes
+  churn and the symbol graph for the report, but passes neither to the adjudicator.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
 - Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.4
