@@ -53,11 +53,24 @@ class Advisability(StrEnum):
     """Only meaningful for pairs labeled ``duplicate``."""
 
 
+#: The extension an authored side is read under. The engine picks a grammar from it.
+INLINE_SUFFIX: dict[Language, str] = {
+    Language.PYTHON: ".py",
+    Language.TYPESCRIPT: ".ts",
+    Language.JAVASCRIPT: ".js",
+}
+
+
 class InlineSource(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["inline"] = "inline"
     name: str
+    path: str | None = None
+    """Where this side lives, when the pair's notes say so. The adjudicator is shown a unit's
+    path, and a D16 label can rest on it (`services/billing` against `services/search`). Without
+    one the side is shown as ``src/left.py``, which tells the model both sides share a package.
+    Taken from the notes, never from the label, and never naming the label."""
     text: str = Field(min_length=1)
 
 
@@ -108,6 +121,11 @@ class LabeledPair(BaseModel):
         if self.should_consolidate is not Advisability.LEAVE_ALONE and self.exclusion is not None:
             msg = f"{self.pair_id}: exclusion set but pair is not labeled leave_alone"
             raise ValueError(msg)
+        for side in (self.left, self.right):
+            suffix = INLINE_SUFFIX[self.language]
+            if isinstance(side, InlineSource) and side.path and not side.path.endswith(suffix):
+                msg = f"{self.pair_id}: an inline {self.language.value} path must end in {suffix}"
+                raise ValueError(msg)
         return self
 
 

@@ -104,7 +104,13 @@
 # and 2/16 = 0.125 fails). Recall sits just below the measurement, so mined needs all 12 of its
 # positives and tsx both of its 2. These are still stage-1 floors.
 
-corpus_version = "v1.4"
+# Corpus v1.5 (305 pairs, same labels) gives ten authored D16 sides the path their notes describe:
+# six in train, four in the holdout. Until then every authored side was shown to the adjudicator
+# as `src/left.py`, so a pair labelled cross_boundary looked like two files in one package. Stage 1
+# reads a path only for its extension, which is unchanged, so every number above holds on v1.5;
+# re-measured, not assumed. Adjudicator answers on those pairs are not comparable across versions.
+
+corpus_version = "v1.5"
 
 [gate.authored]
 min_precision = 0.57
