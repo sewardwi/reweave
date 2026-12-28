@@ -229,6 +229,19 @@ done" below before reading any number here as a product claim.
   repository-locating variables git exports into hooks.
 
 ### Fixed
+- **CI no longer fails when GitHub's file server is busy.** #20 failed on 2026-12-28 with two
+  tests raising `HTTP 503: Backend.max_conn reached`, with nothing wrong in the change; a re-run
+  passed.
+  - The tests and the merge gate fetch the mined pairs' 156 source files from
+    raw.githubusercontent.com, and CI downloaded all of them on every run.
+  - CI now caches them. Each is pinned by commit, so an older cache is still correct, and a run
+    fetches only what the cache lacks.
+  - A fetch is retried after 1, 2 and 4 seconds when the server is busy or the connection drops.
+    A 404 or 403 fails at once. Only `https://` is fetched.
+  - A file is written whole or not at all.
+  - The files moved to `benchmarks/.cache/sources/`, so CI caches exactly them. Local caches
+    re-download once.
+  - `_fetch_pointer`'s docstring said CI never fetches. It does, and the docstring says so now.
 - `make realism` failed on main because two excalidraw facts (default imports, imports through
   barrel re-exports) still carried `known_gap` after PR #7 fixed them, which is the suite working
   as designed. The two lines are deleted and the excalidraw measurements updated. 30 pass, 5

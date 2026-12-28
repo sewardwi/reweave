@@ -46,6 +46,19 @@ jobs:
       - name: stage-2 weights (sha256-verified)
         run: uv run python -c "from reweave_engine.embed import ensure_weights; ensure_weights()"
 
+      # The mined pairs' source files, which the tests and the gate fetch from
+      # raw.githubusercontent.com. Each is pinned by commit, so any earlier cache is still
+      # correct: restore the newest one, fetch only what it lacks. The save below is keyed on
+      # the files actually present, so it runs only when something new was fetched, and it runs
+      # even if a later step fails, so files fetched before a failure are not fetched again.
+      - name: corpus sources (restore)
+        id: corpus-sources
+        uses: actions/cache/restore@v4
+        with:
+          path: benchmarks/.cache/sources
+          key: corpus-sources-restore-newest
+          restore-keys: corpus-sources-
+
       - name: tests
         run: uv run pytest
 
@@ -53,6 +66,24 @@ jobs:
       # only, because a per-PR holdout score is a holdout you are tuning on.
       - name: benchmark gate
         run: uv run python benchmarks/run_bench.py --show-errors --json reports/bench.json
+
+      - name: corpus sources (what is on disk)
+        id: corpus-sources-present
+        if: always()
+        run: |
+          if [ -d benchmarks/.cache/sources ]; then
+            listing=$(cd benchmarks/.cache/sources && find . -type f ! -name '.*.part' | sort | sha256sum | cut -c1-16)
+            echo "key=corpus-sources-$listing" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: corpus sources (save)
+        if: >-
+          always() && steps.corpus-sources-present.outputs.key != '' &&
+          steps.corpus-sources-present.outputs.key != steps.corpus-sources.outputs.cache-matched-key
+        uses: actions/cache/save@v4
+        with:
+          path: benchmarks/.cache/sources
+          key: ${{ steps.corpus-sources-present.outputs.key }}
 
       - uses: actions/upload-artifact@v4
         if: always()
