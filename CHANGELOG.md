@@ -8,6 +8,25 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **Stage-2 embedder** (`packages/engine/src/reweave_engine/embed/`, ADR-0022). This is the
+  model that stage 2 will rerank with. Nothing calls it yet. Gating, the cache and scan
+  candidates come in the next two PRs, so detection and the bench are unchanged.
+  - `JinaCodeEmbedder` runs jina-embeddings-v2-base-code at `516f4ba` locally. It turns each
+    function into a 768-dimensional unit vector, truncating at 2,048 tokens. No third party
+    sees code.
+  - The forward pass is our own NumPy rewrite of the architecture. Neither ONNX export reached
+    the ADR's 30 functions/s; this runs at 56.8 on an M1 Pro with 4 batches in parallel. On all
+    357 train functions it matches the PyTorch reference at cosine 1.000000.
+  - Attention runs in groups of heads capped at 32 MB per batch, which keeps the worst case at
+    2.2 GB.
+  - `ensure_weights` downloads the two pinned files from Hugging Face on first use. Each is
+    verified by sha256 before it is kept. `verify` refuses to load anything else.
+  - The golden test compares our vectors with ones the PyTorch reference produced. CI fetches
+    the weights (cached by pin) so that test runs on every PR; locally it skips when the weights
+    are absent.
+  - New dependencies: `numpy` (the forward pass; 2.x uses Accelerate on macOS), `safetensors`
+    (weights as data, no pickle) and `tokenizers<1` (the model's tokenizer; 1.0 removed
+    `Tokenizer.encode`).
 - **Adjudicator pair bench** (`benchmarks/run_adjudicator_bench.py`). Runs stage 1 and then the
   LLM adjudicator on the pairs that stage 1 shortlists, against the train split only. It is not
   in CI or `make check`, because every call costs money. The script has three modes:
