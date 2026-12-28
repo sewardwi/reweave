@@ -72,6 +72,17 @@ done" below before reading any number here as a product claim.
 - Repo-level eval entries for the first two full-repo scans ever run (`benchmarks/repos/`).
 
 ### Changed
+- **Proposed: the engine decides two D16 rules**
+  ([ADR-0023](docs/adr/ADR-0023-engine-decided-d16-rules.md)). The owner decided on 2026-12-28
+  that `diverged_history` and `unresolved_call_sites` are decided by the engine, from git history
+  and the call graph, because the adjudicator is shown neither. The ADR proposes:
+  - the definitions of both rules;
+  - that the engine may only turn a recommendation into a decline;
+  - a new rule, `insufficient_context`, for when the model or the engine could not see enough;
+  - corpus fixtures to score the engine rules;
+  - a rollout that measures how much they block before anything is wired in.
+
+  Nothing is built yet.
 - **Stage-2 embedding model chosen** ([ADR-0022](docs/adr/ADR-0022-stage-2-embedding-model.md)):
   jina-embeddings-v2-base-code, Apache-2.0, run locally. Nothing is built yet.
   - **Bake-off.** It ran on the 97 train pairs stage 1 does not forward, which hold 27
