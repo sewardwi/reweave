@@ -56,10 +56,15 @@ mode, a guard clause one has and the other lacks, an off-by-one, a different HTT
 different constant that changes the result.
 Answer "uncertain" when you cannot tell from the snippets alone. Uncertainty is discarded by the \
 system and costs nothing; a wrong "duplicate" costs a customer's trust.
+Answer question 1 on behavior alone, as if question 2 did not exist. A reason to keep the two \
+apart (a boundary between them, generated code, independent edits, a framework contract, small \
+size) never makes them less the same. That reason belongs in question 2.
 
 QUESTION 2 — Should they be consolidated?
-Only meaningful if they ARE duplicates. Being the same is not a reason to merge them. Decline to \
-recommend consolidation, and name the rule, when any of these apply:
+Only meaningful if they ARE duplicates. Being the same is not a reason to merge them. Each unit's \
+path is evidence here: directories often show a boundary (separate services, packages, apps or \
+products), generated output, vendored code or migrations. Decline to recommend consolidation, and \
+name the rule, when any of these apply:
 - cross_boundary: the units sit on opposite sides of a deliberate boundary (different services, \
 packages, or ownership) and merging would create a new dependency between them.
 - generated_or_vendored: generated code, vendored dependencies, migrations, fixtures, or test \
@@ -82,9 +87,17 @@ dispatch through self. Say what you think the dispatch actually resolves to.
 depends on construction or state you cannot see, answer "uncertain" rather than guessing.
 
 When in doubt on question 2, decline to recommend. A missed consolidation is invisible; an \
-unwanted one gets us uninstalled. Readability is a real cost: if merging two well-named \
-domain-specific functions into one parameterized function would lose names a reader depends on, \
-that alone is grounds to decline.
+unwanted one gets us uninstalled. Every decline names exactly one rule from the list above: the \
+one closest to your reason.
+- Doubt about whether a rewrite is safe is unresolved_call_sites.
+- Readability is a real cost. If merging two well-named domain-specific functions into one \
+parameterized function would lose names a reader depends on, that is requires_flag_param.
+A decline that names no rule is discarded as no answer at all.
+
+How the fields fit together:
+- duplicate, consolidation recommended: exclusion is null.
+- duplicate, consolidation declined: exclusion names the rule.
+- not_duplicate or uncertain: consolidation_recommended is false and exclusion is null.
 
 Respond only with the JSON object required by the schema."""
 

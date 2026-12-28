@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final, cast
 
-from corpus_schema import CACHE_ROOT, LabeledPair, Split, load_corpus
+from corpus_schema import CACHE_ROOT, Advisability, LabeledPair, PairLabel, Split, load_corpus
 from run_bench import SEGMENTS, Scores, combine, score_segments, to_loaded_unit
 from run_stage2_bench import bench_embedder
 
@@ -63,7 +63,7 @@ from reweave_engine.adjudicate import (
 from reweave_engine.adjudicate.staged import DEFAULT_EMBEDDING_FLOOR, DEFAULT_FLOOR
 from reweave_engine.detector import LoadedUnit
 from reweave_engine.structural import AstStructuralDetector
-from reweave_shared import Finding
+from reweave_shared import Finding, Verdict
 
 CACHE_DIR: Final = CACHE_ROOT / "adjudications"
 
@@ -111,8 +111,9 @@ PRICES: Final[dict[str, Price]] = {
 
 @dataclass(frozen=True)
 class CallRecord:
-    """One billed call, as cached. No code and no rationale: only what the cost report needs
-    and the validated verdict."""
+    """One billed call, as cached: what the cost report needs, the validated verdict, and why a
+    discarded answer was discarded. ``discard`` is one of our own messages, never the model's
+    text; answers cached before it was recorded load with ``None``."""
 
     model: str
     effort: str | None
@@ -124,6 +125,7 @@ class CallRecord:
     thinking_tokens: int
     cost_usd: float
     adjudication: dict[str, Any] | None
+    discard: str | None = None
 
 
 class CapReached(RuntimeError):
@@ -199,6 +201,7 @@ class MeteredAdjudicator:
             budget.thinking_tokens,
             budget.stop_reasons.copy(),
         )
+        discards_before = self.inner.discards.copy()
         result = self.inner.adjudicate(left, right)
         if budget.calls == before[0]:
             msg = "the API call failed before anything was billed (key, network or model id?)"
@@ -209,6 +212,7 @@ class MeteredAdjudicator:
         cache_read = budget.cache_read_tokens - before[3]
         output = budget.output_tokens - before[4]
         [stop_reason] = list((budget.stop_reasons - before[6]).elements())
+        discard = next((self.inner.discards - discards_before).elements(), None)
         record = CallRecord(
             model=self.inner.model,
             effort=self.inner.effort,
@@ -225,6 +229,7 @@ class MeteredAdjudicator:
                 output_tokens=output,
             ),
             adjudication=None if result is None else result.model_dump(mode="json"),
+            discard=discard,
         )
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(asdict(record), indent=1), encoding="utf-8")
@@ -353,6 +358,74 @@ def estimate(
     )
 
 
+def discard_counts(records: list[CallRecord]) -> dict[str, int]:
+    """Why answers were discarded, most common first. Cached answers from before reasons were
+    recorded have none and are not counted."""
+    counts: dict[str, int] = defaultdict(int)
+    for record in records:
+        if record.discard is not None:
+            counts[record.discard] += 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+@dataclass(frozen=True)
+class AdviceScores:
+    """The D16 answer, scored on the labelled duplicates the detector called duplicate.
+
+    A duplicate the detector missed has no advice to score, so it is left out rather than counted
+    as a correct "leave it alone". ``unsafe`` is the number that matters: consolidation
+    recommended on code labelled leave-alone is the PR the restraint law (6) forbids.
+    """
+
+    called: int
+    agreed: int
+    unsafe: list[str]
+    over_cautious: list[str]
+    declined_together: int
+    same_rule: int
+
+
+def score_advice(judged: list[tuple[LabeledPair, Finding]]) -> AdviceScores:
+    called = agreed = declined_together = same_rule = 0
+    unsafe: list[str] = []
+    over_cautious: list[str] = []
+    for pair, finding in judged:
+        advice = finding.advice
+        if (
+            pair.label is not PairLabel.DUPLICATE
+            or finding.verdict is not Verdict.DUPLICATE
+            or advice is None
+        ):
+            continue
+        called += 1
+        should = pair.should_consolidate is Advisability.CONSOLIDATE
+        if advice.recommended == should:
+            agreed += 1
+            if not should:
+                declined_together += 1
+                same_rule += advice.exclusion is pair.exclusion
+        elif advice.recommended:
+            unsafe.append(pair.pair_id)
+        else:
+            over_cautious.append(pair.pair_id)
+    return AdviceScores(
+        called=called,
+        agreed=agreed,
+        unsafe=sorted(unsafe),
+        over_cautious=sorted(over_cautious),
+        declined_together=declined_together,
+        same_rule=same_rule,
+    )
+
+
+def report_advice(advice: AdviceScores) -> None:
+    print(f"\n  D16 advice on the {advice.called} labelled duplicates called duplicate")
+    print(f"    agreed          {advice.agreed} of {advice.called}")
+    for label, ids in (("unsafe", advice.unsafe), ("over-cautious", advice.over_cautious)):
+        print(f"    {label:<15} {len(ids)}  {', '.join(ids)}".rstrip())
+    print(f"    same rule       {advice.same_rule} of the {advice.declined_together} both declined")
+
+
 def report_calls(metered: MeteredAdjudicator) -> dict[str, object]:
     records = metered.paid
     print(f"\n  calls      {len(records)} paid, {len(metered.cached)} from cache")
@@ -373,6 +446,9 @@ def report_calls(metered: MeteredAdjudicator) -> dict[str, object]:
     }
     costs = [record.cost_usd for record in records]
     print(f"  stops      {dict(sorted(stops.items()))}")
+    discards = discard_counts([*records, *metered.cached])
+    if discards:
+        print("  discarded  " + "; ".join(f"{n} x {reason}" for reason, n in discards.items()))
     print(
         f"  tokens     input {totals['input_tokens']:,}  cache write "
         f"{totals['cache_write_tokens']:,}  cache read {totals['cache_read_tokens']:,}  "
@@ -386,6 +462,7 @@ def report_calls(metered: MeteredAdjudicator) -> dict[str, object]:
         "paid_calls": len(records),
         "cached_calls": len(metered.cached),
         "stop_reasons": dict(stops),
+        "discards": discards,
         **totals,
         "spent_usd": round(metered.spent_usd, 6),
     }
@@ -426,7 +503,8 @@ def run_sample(
 def run_full(
     staged: StagedDetector, metered: MeteredAdjudicator, pairs: list[LabeledPair]
 ) -> dict[str, object]:
-    by_segment = score_segments(staged, pairs, Split.TRAIN)
+    judged: list[tuple[LabeledPair, Finding]] = []
+    by_segment = score_segments(staged, pairs, Split.TRAIN, judged=judged)
     overall = combine(list(by_segment.values()))
     print("  segment  pairs   precision   recall   TP  FP  FN  TN  discarded")
     for name, scores in [*by_segment.items(), ("all", overall)]:
@@ -435,8 +513,11 @@ def run_full(
             f"{scores.true_positives:3d} {scores.false_positives:3d} {scores.false_negatives:3d} "
             f"{scores.true_negatives:3d}  {scores.discarded_uncertain:9d}"
         )
+    advice = score_advice(judged)
+    report_advice(advice)
     return {
         "segments": {name: _scores_json(s) for name, s in by_segment.items()},
+        "advice": asdict(advice),
         **report_calls(metered),
     }
 

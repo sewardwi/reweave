@@ -8,6 +8,43 @@ Phase 1's action points are largely built; its **exit criteria are not met**. Se
 done" below before reading any number here as a product claim.
 
 ### Added
+- **The D16 answer is scored, and the adjudicator is told how to give it** (`adjudicate/`,
+  `benchmarks/run_adjudicator_bench.py`, corpus v1.5). No new paid run yet: the numbers below
+  are the first paid run, re-scored for free from its cached answers.
+  - The adjudicator bench now scores advice on the labelled duplicates it called duplicate:
+    agreed, *unsafe* (consolidation recommended on code labelled leave-alone, the PR law 6
+    forbids), over-cautious, and whether a shared decline names the same rule. A duplicate it
+    missed has no advice and is not counted. Baseline: **29 of 36 agreed, 3 unsafe, 4
+    over-cautious, 19 of 21 declines named the same rule.**
+  - Two of the three unsafe answers came from the bench, not the model. Every authored side was
+    shown as `src/left.py` beside `src/right.py`, so `d16-cross-service-config` (labelled
+    cross_boundary, notes: `services/billing` and `services/search`) looked like one package,
+    and the model said so. On the two mined cross_boundary pairs, which carry their real
+    paths, it named cross_boundary both times. **Corpus v1.5** gives ten authored D16 pairs
+    whose notes say where their sides live that path: six in train, four in the holdout, by one
+    rule for both splits (one of the six is relabelled below).
+    Stage 1 reads only the extension, so the paths move no gate number.
+  - v1.5 relabels `py-d16-migration` from a duplicate kept apart as a migration to
+    `not_duplicate` (owner's decision, 2026-12-28). The two migrations are identical except the
+    table, so each alters a different one. The corpus already calls that a hard negative
+    (`mined-click-042`: identical except the console stream). The first run's model said
+    `not_duplicate` and was right. Stage 1 scores the pair 100% similar, so on train it costs
+    stage 1 a true positive: authored **0.644 / 0.509 → 0.622 / 0.500** (28 TP / 17 FP / 28 FN
+    / 18 TN), still above the 0.57 / 0.47 gate, which is unchanged. Re-scored on v1.5 labels,
+    the first paid run's authored recall is 24 of 56 (0.429), not 24 of 57. The relabel leaves
+    the corpus with no duplicate kept apart as a migration. That case still needs a pair.
+  - Every discarded answer is now counted by why: the D16 rule it broke (the validator's own
+    message), the field that failed, or the stop reason. The reason never includes the model's
+    text, which can quote code. The bench stores it with each cached call.
+  - The prompt now says that a reason to keep two units apart never makes them less the same,
+    that a path is evidence for question 2, and that every decline names exactly one rule: doubt
+    about a rewrite's safety is unresolved_call_sites, lost readability is requires_flag_param.
+    It spells out the three valid answer shapes; a test checks each one validates. The old
+    prompt asked for declines on readability and on doubt without saying which rule to name, and
+    the validator discards a decline that names none. That is the likely cause of the first
+    run's five rule-breaking answers; the next run will record which rule each broke.
+  - Projected cost of the next full train run, with this prompt and stage 2 at 0.70: 163 calls,
+    $2.87 at the mean measured output ($5.06 if every answer were as long as the longest).
 - **Stage 2 in the pipeline** (`adjudicate/staged.py`, `embed/cache.py`, ADR-0022).
   - `StagedDetector` takes an optional embedder. A pair that stage 1 drops still reaches the
     adjudicator if its code embeddings have a cosine similarity of at least
@@ -441,14 +478,23 @@ done" below before reading any number here as a product claim.
   MinHash signatures are now the largest stage (27 s of the Python backend's 41 s), pure Python.
 
 ### Not yet done (Phase 1 exit criteria, none met)
-- **Embedding rerank (D5 stage 2) does not exist.** `engine/embed/` is an empty module.
+- **Embedding rerank (D5 stage 2) runs on the pair bench only.** Scans do not use it yet, and
+  finding candidate pairs across a whole repository needs a per-scan budget: a cosine floor
+  alone does not bound how many pairs a large repository sends on.
+- **Two D16 rules rest on facts no stage is shown.** `diverged_history` needs git history and
+  `unresolved_call_sites` needs resolved call sites. The adjudicator sees two snippets and
+  their paths, so it can name those rules only by inference from the code. The engine computes
+  churn and the symbol graph for the report, but passes neither to the adjudicator. The owner
+  decided on 2026-12-28 that the engine, not the model, will decide these two rules. ADR-0023
+  proposes how.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
-- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.4
-  with `ast_structural_v2` is 0.644 on authored pairs, 0.429 on mined code and 0.143 on mined
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.5
+  with `ast_structural_v2` is 0.622 on authored pairs, 0.429 on mined code and 0.143 on mined
   TSX. The gates are stage-1 floors (ADR-0020); each later stage must raise them. With the
-  adjudicator added, train is 1.000 / 0.507 overall and 0.421 recall on authored pairs (see
-  Measured). The holdout has not been scored with it.
+  adjudicator added, the first paid run re-scored on v1.5 labels is 1.000 / 0.514 overall and
+  0.429 recall on authored pairs (see Measured, which gives it on the v1.4 labels it was paid
+  for). The holdout has not been scored with it.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will

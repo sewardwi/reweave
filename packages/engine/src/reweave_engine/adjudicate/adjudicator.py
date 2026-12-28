@@ -123,6 +123,25 @@ class TokenBudget:
         )
 
 
+def discard_reason(error: ValidationError) -> str:
+    """Why an answer failed validation, in words that carry nothing the model wrote.
+
+    A rule from `Adjudication._coherent` is reported by its own message, which is ours. Anything
+    else is reported as the error's type and the field it was on. The error's ``input`` and the
+    model's text are never read: the answer can quote the code it judged, and no code content
+    goes in a log (law 3).
+    """
+    reasons: list[str] = []
+    for detail in error.errors(include_url=False, include_input=False):
+        context = detail.get("ctx") or {}
+        if detail["type"] == "value_error" and not detail["loc"] and "error" in context:
+            reasons.append(str(context["error"]))
+        else:
+            where = ".".join(str(part) for part in detail["loc"]) or "answer"
+            reasons.append(f"{detail['type']} at {where}")
+    return "; ".join(dict.fromkeys(reasons))
+
+
 class Adjudicator(Protocol):
     """Judges one candidate pair. Implementations must never raise for ordinary input."""
 
@@ -208,6 +227,10 @@ class AnthropicAdjudicator:
     The system prompt is marked for prompt caching: it is the same on every call, so each call
     after the first in a five-minute window reads it at a fraction of the input price (a tenth on
     claude-opus-5).
+
+    Every discard is counted in `discards` by reason, so "the model broke a D16 rule" and "the
+    answer was cut off" can be told apart afterwards. The outcome is the same either way; the
+    count is telemetry, not a way back in.
     """
 
     client: Anthropic
@@ -215,6 +238,7 @@ class AnthropicAdjudicator:
     effort: Effort | None = field(default_factory=effort_from_env)
     budget: TokenBudget = field(default_factory=TokenBudget)
     max_tokens: int = DEFAULT_MAX_TOKENS
+    discards: Counter[str] = field(default_factory=Counter[str])
 
     @property
     def name(self) -> str:
@@ -257,6 +281,7 @@ class AnthropicAdjudicator:
                 messages=self._messages(left, right),
             )
         except Exception:
+            self.discards["transport error"] += 1
             return None
 
         self.budget.record_usage(response.usage)
@@ -265,12 +290,15 @@ class AnthropicAdjudicator:
         # A refusal is a legitimate outcome, not an exception; `max_tokens` means the answer was
         # cut off. Either way there is no verdict to trust. Discard and move on.
         if response.stop_reason != "end_turn":
+            self.discards[f"stopped: {response.stop_reason}"] += 1
             return None
 
         text = next((block.text for block in response.content if block.type == "text"), None)
         if text is None:
+            self.discards["no text in the answer"] += 1
             return None
         try:
             return Adjudication.model_validate_json(text)
-        except ValidationError:
+        except ValidationError as error:
+            self.discards[discard_reason(error)] += 1
             return None

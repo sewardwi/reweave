@@ -145,6 +145,32 @@ class TestSources:
                 if isinstance(side, InlineSource):
                     assert side.text.strip()
 
+    def test_an_inline_path_never_names_the_label(self) -> None:
+        """A path is evidence a scanner would report (D16), not a hint about the answer."""
+        words = {label.value for label in PairLabel} | {a.value for a in Advisability}
+        for pair in CORPUS:
+            for side in (pair.left, pair.right):
+                if isinstance(side, InlineSource) and side.path:
+                    named = {pair.pair_id, *words}
+                    if pair.exclusion is not None:
+                        named.add(pair.exclusion.value)
+                    assert not any(word in side.path for word in named), pair.pair_id
+
+    def test_an_inline_path_keeps_the_grammar(self) -> None:
+        """Stage 1 picks a grammar from the extension, so a path must not change it."""
+        side = {"kind": "inline", "name": "f", "text": "def f():\n    pass\n"}
+        with pytest.raises(ValueError, match=r"must end in \.py"):
+            LabeledPair.model_validate(
+                {
+                    "pair_id": "p",
+                    "split": "train",
+                    "language": "python",
+                    "label": "not_duplicate",
+                    "left": {**side, "path": "services/a/config.ts"},
+                    "right": side,
+                }
+            )
+
     def test_pointers_pin_a_commit_and_record_a_license(self) -> None:
         """Pointer records must be reproducible and license-attributed (D12, LICENSE)."""
         for pair in CORPUS:

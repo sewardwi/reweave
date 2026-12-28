@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import cast
 
 from corpus_schema import (
+    INLINE_SUFFIX,
     Advisability,
     LabeledPair,
     PairLabel,
@@ -45,7 +46,7 @@ from corpus_schema import (
 from reweave_engine import LoadedUnit, TokenOverlapDetector
 from reweave_engine.detector import PairDetector
 from reweave_engine.structural import AstStructuralDetector
-from reweave_shared import CodeUnit, Language, Span, Verdict
+from reweave_shared import CodeUnit, Finding, Span, Verdict
 
 GATES_PATH = Path(__file__).parent / "gates.toml"
 
@@ -110,30 +111,22 @@ class Scores:
         return self.advisability_correct / self.advisability_total
 
 
-#: Extension for an authored side, which has no file of its own.
-_INLINE_SUFFIX: dict[Language, str] = {
-    Language.PYTHON: ".py",
-    Language.TYPESCRIPT: ".ts",
-    Language.JAVASCRIPT: ".js",
-}
-
-
 def to_loaded_unit(source: Source, pair: LabeledPair, side: str) -> LoadedUnit:
     """A corpus side as the engine sees a unit.
 
-    The path is what the scanner would report: the file's own path for a mined side, and a
-    neutral ``src/left.py`` for an authored one. It used to be ``corpus/<pair_id>/left``, and the
-    adjudicator puts a unit's location in its prompt, where ids such as ``py-neg-param-order``
-    would have told the model the label. The extension still travels with the unit, because the
-    engine picks a grammar from it: a `.tsx` side under any other suffix is parsed as plain
-    TypeScript.
+    The path is what the scanner would report: the file's own path for a mined side; for an
+    authored one, the path its notes give, else a neutral ``src/left.py``. It used to be
+    ``corpus/<pair_id>/left``, and the adjudicator puts a unit's location in its prompt, where
+    ids such as ``py-neg-param-order`` would have told the model the label. The extension still
+    travels with the unit, because the engine picks a grammar from it: a `.tsx` side under any
+    other suffix is parsed as plain TypeScript.
     """
     text = resolve_text(source)
     line_count = max(1, len(text.splitlines()))
     if isinstance(source, PointerSource):
         path = source.path
     else:
-        path = f"src/{side}{_INLINE_SUFFIX[pair.language]}"
+        path = source.path or f"src/{side}{INLINE_SUFFIX[pair.language]}"
     return LoadedUnit(
         unit=CodeUnit(
             path=path,
@@ -151,7 +144,9 @@ def score(
     pairs: list[LabeledPair],
     split: Split,
     errors: list[str] | None = None,
+    judged: list[tuple[LabeledPair, Finding]] | None = None,
 ) -> Scores:
+    """Judge every pair once. ``judged``, when given, receives each pair with its finding."""
     tp = fp = fn = tn = discarded = 0
     advis_correct = advis_total = 0
 
@@ -160,6 +155,8 @@ def score(
             to_loaded_unit(pair.left, pair, "left"),
             to_loaded_unit(pair.right, pair, "right"),
         )
+        if judged is not None:
+            judged.append((pair, finding))
         predicted_duplicate = finding.verdict is Verdict.DUPLICATE
         actually_duplicate = pair.label is PairLabel.DUPLICATE
 
@@ -237,6 +234,7 @@ def score_segments(
     pairs: list[LabeledPair],
     split: Split,
     errors: list[str] | None = None,
+    judged: list[tuple[LabeledPair, Finding]] | None = None,
 ) -> dict[str, Scores]:
     """Score each segment separately, judging every pair exactly once."""
     members: dict[str, list[LabeledPair]] = {name: [] for name in SEGMENTS}
@@ -246,7 +244,10 @@ def score_segments(
             msg = f"{pair.pair_id} falls in segments {names}; segments must partition the corpus"
             raise ValueError(msg)
         members[names[0]].append(pair)
-    return {name: score(detector, members[name], split, errors=errors) for name in SEGMENTS}
+    return {
+        name: score(detector, members[name], split, errors=errors, judged=judged)
+        for name in SEGMENTS
+    }
 
 
 def combine(parts: list[Scores]) -> Scores:
