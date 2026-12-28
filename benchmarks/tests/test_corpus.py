@@ -7,8 +7,13 @@ on every PR alongside everything else.
 
 from __future__ import annotations
 
+import urllib.error
+import urllib.request
 from collections import Counter
+from email.message import Message
+from pathlib import Path
 
+import corpus_schema
 import pytest
 from corpus_schema import (
     Advisability,
@@ -21,7 +26,9 @@ from corpus_schema import (
     code_components,
     hashed_split,
     load_corpus,
+    resolve_text,
 )
+from corpus_schema import _download as download  # pyright: ignore[reportPrivateUsage]
 
 from reweave_shared import Language
 
@@ -153,6 +160,109 @@ class TestSources:
                     assert len(side.commit) >= 7
                     assert side.license
                     assert side.end_line >= side.start_line
+
+
+class _Response:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._body
+
+
+def _status(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("u", code, "Backend.max_conn reached", Message(), None)
+
+
+class TestFetch:
+    """Mined pairs are read from raw.githubusercontent.com, which turns connections away when
+    busy. A 503 there failed CI on 2026-12-28 with nothing wrong in the change under test."""
+
+    SOURCE = PointerSource(
+        name="m",
+        repo="https://github.com/owner/name",
+        commit="a" * 40,
+        path="src/m.py",
+        start_line=2,
+        end_line=3,
+        license="MIT",
+    )
+
+    @staticmethod
+    def serve(monkeypatch: pytest.MonkeyPatch, outcomes: list[bytes | Exception]) -> list[str]:
+        calls: list[str] = []
+
+        def urlopen(url: str, timeout: float) -> _Response:
+            calls.append(url)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return _Response(outcome)
+
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        return calls
+
+    def test_a_busy_server_is_tried_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self.serve(monkeypatch, [_status(503), _status(429), b"body"])
+        waits: list[float] = []
+        assert download("https://u", sleep=waits.append) == b"body"
+        assert waits == [1, 2]
+        assert len(calls) == 3
+
+    def test_a_dropped_connection_is_tried_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.serve(monkeypatch, [urllib.error.URLError("reset"), TimeoutError(), b"body"])
+        waits: list[float] = []
+        assert download("https://u", sleep=waits.append) == b"body"
+        assert waits == [1, 2]
+
+    def test_it_gives_up_after_the_last_try(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self.serve(monkeypatch, [_status(503)] * 4)
+        waits: list[float] = []
+        with pytest.raises(urllib.error.HTTPError):
+            download("https://u", sleep=waits.append)
+        assert waits == [1, 2, 4]
+        assert len(calls) == 4
+
+    def test_only_https_is_fetched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self.serve(monkeypatch, [b"body"])
+        with pytest.raises(ValueError, match="https only"):
+            download("file:///etc/passwd")
+        assert calls == []
+
+    def test_a_wrong_path_is_not_tried_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = self.serve(monkeypatch, [_status(404)])
+        waits: list[float] = []
+        with pytest.raises(urllib.error.HTTPError):
+            download("https://u", sleep=waits.append)
+        assert waits == []
+        assert len(calls) == 1
+
+    def test_a_file_is_fetched_once_and_kept_whole(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(corpus_schema, "SOURCES_ROOT", tmp_path)
+        calls = self.serve(monkeypatch, [b"one\ntwo\nthree\nfour\n"])
+        assert resolve_text(self.SOURCE) == "two\nthree"
+        assert resolve_text(self.SOURCE) == "two\nthree"
+        assert calls == [f"https://raw.githubusercontent.com/owner/name/{'a' * 40}/src/m.py"]
+        assert [p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()] == [
+            f"owner/name/{'a' * 40}/src/m.py"
+        ]
+
+    def test_a_failed_fetch_leaves_nothing_behind(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(corpus_schema, "SOURCES_ROOT", tmp_path)
+        self.serve(monkeypatch, [_status(404)])
+        with pytest.raises(urllib.error.HTTPError):
+            resolve_text(self.SOURCE)
+        assert not [p for p in tmp_path.rglob("*") if p.is_file()]
 
 
 def test_corpus_reaches_the_planned_minimum() -> None:

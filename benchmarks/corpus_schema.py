@@ -5,7 +5,7 @@ Two source kinds, for a reason that matters legally as well as technically:
 * ``inline`` — pairs we authored. We own them, so the text lives in the repo.
 * ``pointer`` — pairs mined from open-source repositories. We store **only** a URL, commit SHA,
   path, and span. Third-party code is never vendored into this proprietary repo; it is fetched
-  on demand and cached under ``benchmarks/.cache/`` (gitignored). This keeps us clean on OSS
+  on demand and cached under ``benchmarks/.cache/sources/`` (gitignored). This keeps us clean on OSS
   license obligations and is the same discipline D10 applies to customer code.
 
 Every pair carries two independent labels:
@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator
+import os
+import time
+from collections.abc import Callable, Iterable, Iterator
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -31,6 +33,12 @@ from reweave_shared import ExclusionRule, Language
 
 CORPUS_ROOT = Path(__file__).parent / "corpus"
 CACHE_ROOT = Path(__file__).parent / ".cache"
+#: Fetched pointer files, apart from the benches' other caches so CI can cache exactly these.
+SOURCES_ROOT = CACHE_ROOT / "sources"
+#: Tries per file. raw.githubusercontent.com turns connections away when busy (HTTP 503
+#: "Backend.max_conn reached" failed CI on 2026-12-28); a short wait usually clears it.
+FETCH_ATTEMPTS: Final = 4
+_RETRYABLE_STATUS: Final = frozenset({429, 500, 502, 503, 504})
 
 
 class Split(StrEnum):
@@ -220,25 +228,58 @@ def assign_split(pair: LabeledPair, corpus: Iterable[LabeledPair]) -> Split:
 
 def _cache_path(source: PointerSource) -> Path:
     owner_repo = source.repo.rstrip("/").split("/")[-2:]
-    return CACHE_ROOT / "/".join(owner_repo) / source.commit / source.path
+    return SOURCES_ROOT / "/".join(owner_repo) / source.commit / source.path
+
+
+def _download(
+    url: str,
+    *,
+    attempts: int = FETCH_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bytes:
+    """GET ``url``, retrying a busy server or a dropped connection, waiting 1 s, 2 s, 4 s.
+
+    A status that will not change on retry (404 for a wrong path, 403) raises at once.
+    """
+    import urllib.error  # local imports: only the network path pays for them
+    import urllib.request
+
+    if not url.startswith("https://"):
+        msg = f"pointer sources are fetched over https only, not {url.split(':', 1)[0]}:"
+        raise ValueError(msg)
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - https only, checked above
+                body: bytes = response.read()
+                return body
+        except urllib.error.HTTPError as error:
+            if error.code not in _RETRYABLE_STATUS or attempt >= attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt >= attempts:
+                raise
+        sleep(2 ** (attempt - 1))
 
 
 def _fetch_pointer(source: PointerSource) -> str:
-    """Fetch a pinned span from GitHub, caching the whole file under ``benchmarks/.cache/``.
+    """Fetch a pinned span from GitHub, caching the whole file under ``SOURCES_ROOT``.
 
-    Deliberately not called during the default CI run: the Phase 0 corpus is inline-only so the
-    merge gate stays hermetic and offline. Mined pairs are fetched by ``make repo-eval`` and by
-    explicit corpus refreshes.
+    Every run that loads the mined pairs needs these, CI included: the tests and the merge gate
+    both read them. CI keeps ``SOURCES_ROOT`` in its cache, so a run downloads only files it has
+    not seen. A file is pinned by commit, so a cached copy never goes stale. It is written
+    whole or not at all, so a failed download leaves nothing behind to be trusted later.
     """
     cached = _cache_path(source)
     if not cached.exists():
-        import urllib.request  # local import: only the network path pays for it
-
         owner_repo = "/".join(source.repo.rstrip("/").split("/")[-2:])
         url = f"https://raw.githubusercontent.com/{owner_repo}/{source.commit}/{source.path}"
+        body = _download(url)
         cached.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(url, timeout=30) as response:
-            cached.write_bytes(response.read())
+        partial = cached.with_name(f".{cached.name}.{os.getpid()}.part")
+        partial.write_bytes(body)
+        partial.replace(cached)
 
     lines = cached.read_text(encoding="utf-8", errors="replace").splitlines()
     return "\n".join(lines[source.start_line - 1 : source.end_line])
