@@ -29,6 +29,11 @@ Usage:
     python benchmarks/run_adjudicator_bench.py --estimate
     python benchmarks/run_adjudicator_bench.py --sample 6 --max-usd 2 [--effort low]
     python benchmarks/run_adjudicator_bench.py --max-usd 8 [--floor 0.55]
+    python benchmarks/run_adjudicator_bench.py --max-usd 3 --embedding-floor 0.70
+
+``--embedding-floor`` adds stage 2 (ADR-0022): a pair stage 1 drops still reaches the
+adjudicator if its code embeddings are at least that similar. ``run_stage2_bench.py`` shows,
+for free, how many calls each floor adds and how many duplicates they bring.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from typing import Any, Final, cast
 
 from corpus_schema import CACHE_ROOT, LabeledPair, Split, load_corpus
 from run_bench import SEGMENTS, Scores, combine, score_segments, to_loaded_unit
+from run_stage2_bench import bench_embedder
 
 from reweave_engine.adjudicate import (
     SYSTEM_PROMPT,
@@ -54,10 +60,10 @@ from reweave_engine.adjudicate import (
     StagedDetector,
     json_schema,
 )
-from reweave_engine.adjudicate.staged import DEFAULT_FLOOR
+from reweave_engine.adjudicate.staged import DEFAULT_EMBEDDING_FLOOR, DEFAULT_FLOOR
 from reweave_engine.detector import LoadedUnit
 from reweave_engine.structural import AstStructuralDetector
-from reweave_shared import Finding, Verdict
+from reweave_shared import Finding
 
 CACHE_DIR: Final = CACHE_ROOT / "adjudications"
 
@@ -233,11 +239,6 @@ def _verdict(record: CallRecord) -> Adjudication | None:
     return Adjudication.model_validate(record.adjudication)
 
 
-def reaches_stage_3(screened: Finding, floor: float) -> bool:
-    """`StagedDetector.reaches_stage_3` at a floor of the caller's choosing."""
-    return screened.verdict is Verdict.DUPLICATE or screened.metrics.structural.value >= floor
-
-
 def segment_of(pair: LabeledPair) -> str:
     return next(name for name, belongs in SEGMENTS.items() if belongs(pair))
 
@@ -261,15 +262,16 @@ def stratified_sample(pairs: list[LabeledPair], size: int) -> list[LabeledPair]:
 
 
 def screen(
-    structural: AstStructuralDetector, pairs: list[LabeledPair]
+    staged: StagedDetector, pairs: list[LabeledPair]
 ) -> list[tuple[LabeledPair, LoadedUnit, LoadedUnit, Finding]]:
+    """Stages 1 and 2 on every pair. Free: nothing here calls the adjudicator."""
     out: list[tuple[LabeledPair, LoadedUnit, LoadedUnit, Finding]] = []
     for pair in pairs:
         left, right = (
             to_loaded_unit(pair.left, pair, "left"),
             to_loaded_unit(pair.right, pair, "right"),
         )
-        out.append((pair, left, right, structural.judge(left, right)))
+        out.append((pair, left, right, staged.screen(left, right)))
     return out
 
 
@@ -309,9 +311,13 @@ def projected_usd(price: Price, counted: list[int], prefix: int, output_tokens: 
     )
 
 
-def estimate(adjudicator: AnthropicAdjudicator, price: Price, pairs: list[LabeledPair]) -> None:
-    structural = AstStructuralDetector()
-    screened = screen(structural, pairs)
+def estimate(
+    staged: StagedDetector,
+    adjudicator: AnthropicAdjudicator,
+    price: Price,
+    pairs: list[LabeledPair],
+) -> None:
+    screened = screen(staged, pairs)
     print(f"  counting input tokens for {len(screened)} train pairs (free)...", flush=True)
     counted = [adjudicator.count_input_tokens(left, right) for _, left, right, _ in screened]
     seen = measured(adjudicator.model, adjudicator.effort)
@@ -332,10 +338,11 @@ def estimate(adjudicator: AnthropicAdjudicator, price: Price, pairs: list[Labele
     )
     print("\n  floor   calls   projected cost (mean output / max output)")
     for floor in ESTIMATE_FLOORS:
+        staged.floor = floor
         chosen = [
             tokens
             for (_, _, _, finding), tokens in zip(screened, counted, strict=True)
-            if reaches_stage_3(finding, floor)
+            if staged.reaches_stage_3(finding)
         ]
         mean_usd = projected_usd(price, chosen, seen.cached_prefix, mean_output)
         high_usd = projected_usd(price, chosen, seen.cached_prefix, max(seen.outputs))
@@ -390,9 +397,8 @@ def run_sample(
     pairs: list[LabeledPair],
     size: int,
 ) -> dict[str, object]:
-    structural = AstStructuralDetector()
     shortlisted = [
-        pair for pair, _, _, finding in screen(structural, pairs) if staged.reaches_stage_3(finding)
+        pair for pair, _, _, finding in screen(staged, pairs) if staged.reaches_stage_3(finding)
     ]
     chosen = stratified_sample(shortlisted, size)
     print(
@@ -448,6 +454,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="model id (default: ANTHROPIC_MODEL, else the engine's)")
     parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--floor", type=float, default=DEFAULT_FLOOR)
+    parser.add_argument(
+        "--embedding-floor", type=float, help="add stage 2 at this cosine floor (default: off)"
+    )
     parser.add_argument("--json", type=Path, help="write the result here")
     args = parser.parse_args(argv)
 
@@ -465,17 +474,25 @@ def main(argv: list[str] | None = None) -> int:
 
     pairs = load_corpus(Split.TRAIN)
     print(f"\n  adjudicator  {adjudicator.name}  (max_tokens {adjudicator.max_tokens:,})")
-    if args.estimate:
-        estimate(adjudicator, price, pairs)
-        return 0
-    if args.max_usd is None:
+    if not args.estimate and args.max_usd is None:
         print("a paid run needs --max-usd", file=sys.stderr)
         return 2
 
-    metered = MeteredAdjudicator(adjudicator, price, max_usd=args.max_usd)
+    metered = MeteredAdjudicator(adjudicator, price, max_usd=args.max_usd or 0.0)
+    embedder = None if args.embedding_floor is None else bench_embedder()
     staged = StagedDetector(
-        AstStructuralDetector(), metered, name=adjudicator.name, floor=args.floor
+        AstStructuralDetector(),
+        metered,
+        name=adjudicator.name,
+        floor=args.floor,
+        embedder=embedder,
+        embedding_floor=args.embedding_floor or DEFAULT_EMBEDDING_FLOOR,
     )
+    if embedder:
+        print(f"  stage 2      {embedder.name} at {staged.embedding_floor:.2f}")
+    if args.estimate:
+        estimate(staged, adjudicator, price, pairs)
+        return 0
     print(f"  cap          ${args.max_usd:.2f}\n")
     try:
         result = (
