@@ -20,9 +20,19 @@ done" below before reading any number here as a product claim.
     shown as `src/left.py` beside `src/right.py`, so `d16-cross-service-config` (labelled
     cross_boundary, notes: `services/billing` and `services/search`) looked like one package,
     and the model said so. On the two mined cross_boundary pairs, which carry their real
-    paths, it named cross_boundary both times. **Corpus v1.5** gives the ten authored D16 sides whose notes say
-    where they live that path: six in train, four in the holdout, by one rule for both splits.
-    Labels are unchanged, and stage 1 reads only the extension, so every gate number holds.
+    paths, it named cross_boundary both times. **Corpus v1.5** gives ten authored D16 pairs
+    whose notes say where their sides live that path: six in train, four in the holdout, by one
+    rule for both splits (one of the six is relabelled below).
+    Stage 1 reads only the extension, so the paths move no gate number.
+  - v1.5 relabels `py-d16-migration` from a duplicate kept apart as a migration to
+    `not_duplicate` (owner's decision, 2026-12-28). The two migrations are identical except the
+    table, so each alters a different one. The corpus already calls that a hard negative
+    (`mined-click-042`: identical except the console stream). The first run's model said
+    `not_duplicate` and was right. Stage 1 scores the pair 100% similar, so on train it costs
+    stage 1 a true positive: authored **0.644 / 0.509 → 0.622 / 0.500** (28 TP / 17 FP / 28 FN
+    / 18 TN), still above the 0.57 / 0.47 gate, which is unchanged. Re-scored on v1.5 labels,
+    the first paid run's authored recall is 24 of 56 (0.429), not 24 of 57. The relabel leaves
+    the corpus with no duplicate kept apart as a migration. That case still needs a pair.
   - Every discarded answer is now counted by why: the D16 rule it broke (the validator's own
     message), the field that failed, or the stop reason. The reason never includes the model's
     text, which can quote code. The bench stores it with each cached call.
@@ -474,14 +484,17 @@ done" below before reading any number here as a product claim.
 - **Two D16 rules rest on facts no stage is shown.** `diverged_history` needs git history and
   `unresolved_call_sites` needs resolved call sites. The adjudicator sees two snippets and
   their paths, so it can name those rules only by inference from the code. The engine computes
-  churn and the symbol graph for the report, but passes neither to the adjudicator.
+  churn and the symbol graph for the report, but passes neither to the adjudicator. The owner
+  decided on 2026-12-28 that the engine, not the model, will decide these two rules. ADR-0023
+  proposes how.
 - **Adjudication (D5 stage 3) is not wired in.** The shipped pipeline is stage 1 alone, which a
   threshold sweep shows saturates near 0.77 precision — short of the 0.90 gate by construction.
-- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.4
-  with `ast_structural_v2` is 0.644 on authored pairs, 0.429 on mined code and 0.143 on mined
+- Pair gate: 0.90 precision at 0.50 recall on the **holdout**. Train precision on corpus v1.5
+  with `ast_structural_v2` is 0.622 on authored pairs, 0.429 on mined code and 0.143 on mined
   TSX. The gates are stage-1 floors (ADR-0020); each later stage must raise them. With the
-  adjudicator added, train is 1.000 / 0.507 overall and 0.421 recall on authored pairs (see
-  Measured). The holdout has not been scored with it.
+  adjudicator added, the first paid run re-scored on v1.5 labels is 1.000 / 0.514 overall and
+  0.429 recall on authored pairs (see Measured, which gives it on the v1.4 labels it was paid
+  for). The holdout has not been scored with it.
 - Ship gate: ≥ 0.70 precision@20 on the repo eval. Measured 0.300, on one non-ICP repository
   labeled by the detector's own author.
 - 300k-LOC scan in ≤ 10 min: **met for stage 1 only** (see Measured). Stages 2 and 3, which will

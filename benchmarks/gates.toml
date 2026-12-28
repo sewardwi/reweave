@@ -104,11 +104,23 @@
 # and 2/16 = 0.125 fails). Recall sits just below the measurement, so mined needs all 12 of its
 # positives and tsx both of its 2. These are still stage-1 floors.
 
-# Corpus v1.5 (305 pairs, same labels) gives ten authored D16 sides the path their notes describe:
-# six in train, four in the holdout. Until then every authored side was shown to the adjudicator
-# as `src/left.py`, so a pair labelled cross_boundary looked like two files in one package. Stage 1
-# reads a path only for its extension, which is unchanged, so every number above holds on v1.5;
-# re-measured, not assumed. Adjudicator answers on those pairs are not comparable across versions.
+# Corpus v1.5 (305 pairs) gives ten authored D16 pairs the path their notes describe: six in
+# train, four in the holdout. Until then every authored side was shown to the adjudicator as
+# `src/left.py`, so a pair labelled cross_boundary looked like two files in one package. Stage 1
+# reads a path only for its extension, which is unchanged. Adjudicator answers on those pairs are
+# not comparable across versions.
+#
+# v1.5 also relabels one pair, py-d16-migration, from duplicate to not_duplicate (owner's decision,
+# 2026-12-28). Its two migrations are identical except the table, so each alters a different one:
+# the corpus's own hard-negative standard (mined-click-042). Stage 1 scores it 100% similar, so a
+# true positive becomes a false positive. ast_structural_v2 on v1.5 train:
+#
+#   authored   91 pairs, 56 positive   precision 0.622  recall 0.500   (28 TP / 17 FP / 28 FN / 18 TN)
+#   mined      unchanged
+#   tsx        unchanged
+#
+# authored stays at 0.57 / 0.47, still below its measurement. A label fix is not a detector
+# regression, and the gate was not touched.
 
 corpus_version = "v1.5"
 
